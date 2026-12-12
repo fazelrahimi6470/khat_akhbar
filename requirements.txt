@@ -1,3 +1,3 @@
-flask
-requests
-gunicorn
+aiohttp>=3.9,<4
+asyncpg>=0.29,<1
+cryptography>=42
