@@ -16,6 +16,7 @@ import math
 import os
 import random
 import re
+import secrets
 import signal
 import sys
 import time
@@ -190,7 +191,7 @@ class BaleAPI:
     async def send(self, token, chat_id, text, rows=None):
         p = {"chat_id": chat_id, "text": (text or "—")[:4000]}
         if rows:
-            p["reply_markup"] = kb(rows)
+            p["reply_markup"] = rows if isinstance(rows, dict) else kb(rows)
         return await self.call(token, "sendMessage", p)
 
     async def safe_send(self, token, chat_id, text, rows=None):
@@ -207,7 +208,7 @@ API = BaleAPI()
 DB = None
 LOCKCONN = None
 TABLE_PREFIX = re.sub(r"[^A-Za-z0-9_]", "", os.getenv("DB_PREFIX", "botino_")) or "botino_"
-_ALL_TABLES = ["users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables", "child_users",
+_ALL_TABLES = ["user_quizzes", "quiz_answers", "users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables", "child_users",
                "transactions", "tickets", "ticket_messages", "notes", "user_state", "broadcasts", "broadcast_log",
                "daily_stats", "error_log", "backups"]
 _TBL_RE = re.compile(r"\b(" + "|".join(_ALL_TABLES) + r")\b")
@@ -322,12 +323,27 @@ CREATE TABLE IF NOT EXISTS error_log(
  id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT now(), source TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS backups(
  id SERIAL PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now(), size INT, data TEXT);
+CREATE TABLE IF NOT EXISTS user_quizzes(
+ id SERIAL PRIMARY KEY, bot_pk INT, creator_id BIGINT, title TEXT,
+ questions JSONB DEFAULT '[]'::jsonb, status TEXT DEFAULT 'draft', created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS quiz_answers(
+ id SERIAL PRIMARY KEY, quiz_id INT, user_id BIGINT, name TEXT, answers JSONB DEFAULT '[]'::jsonb,
+ score INT DEFAULT 0, total INT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT now(), UNIQUE(quiz_id, user_id));
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_join BOOLEAN DEFAULT FALSE;
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_channel TEXT DEFAULT '';
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_text TEXT DEFAULT '';
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS antispam BOOLEAN DEFAULT TRUE;
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS ticket_subjects TEXT DEFAULT E'عمومی\nفنی\nمالی\nسایر';
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS glass BOOLEAN DEFAULT FALSE;
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS color TEXT DEFAULT '';
+ALTER TABLE child_users ADD COLUMN IF NOT EXISTS cur_menu INT DEFAULT 0;
+ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS days INT DEFAULT 30;
 """
 
 BACKUP_TABLES = ["users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables",
-                 "child_users", "transactions", "tickets", "ticket_messages", "notes", "daily_stats"]
+                 "child_users", "transactions", "tickets", "ticket_messages", "notes", "daily_stats", "user_quizzes", "quiz_answers"]
 SERIAL_TABLES = ["purchase_requests", "bots", "menu_items", "transactions", "tickets",
-                 "ticket_messages", "notes"]
+                 "ticket_messages", "notes", "user_quizzes", "quiz_answers"]
 
 
 async def _init_conn(conn):
@@ -451,12 +467,15 @@ QUIZ = [
 ]
 
 FEATURES = {
-    "calc": "🧮 ماشین‌حساب", "dice": "🎲 تاس", "coin": "🪙 شیر یا خط", "guess": "🔢 حدس عدد",
-    "rps": "✂️ سنگ‌کاغذقیچی (ویژه)", "slot": "🎰 اسلات (ویژه)", "quiz": "❓ آزمون",
-    "quiz_top": "🏆 رتبه آزمون", "note_add": "📝 یادداشت جدید", "note_list": "📒 یادداشت‌ها",
-    "note_clear": "🗑 حذف همه یادداشت‌ها", "tk_new": "🎫 تیکت جدید", "tk_list": "📋 پیگیری تیکت",
-    "tk_msg": "✉️ پیام به مدیر", "wallet": "👛 کیف پول", "daily": "🎁 جایزه روزانه",
-    "referral": "🔗 دعوت دوستان", "top": "🥇 برترین‌ها (سکه)", "ref_top": "👥 برترین دعوت‌کنندگان",
+    "account": "👤 حساب کاربری", "calc": "🧮 ماشین‌حساب", "dice": "🎲 تاس", "coin": "🪙 شیر یا خط",
+    "guess": "🔢 حدس عدد", "rps": "✂️ سنگ‌کاغذقیچی (ویژه)", "slot": "🎰 اسلات (ویژه)",
+    "quiz": "❓ آزمون", "quiz_top": "🏆 رتبه آزمون", "make_quiz": "🧩 ساخت آزمون من", "my_quizzes": "📋 آزمون‌های من",
+    "font": "🔤 فونت‌ساز", "date": "📅 تاریخ و ساعت", "random": "🎯 عدد تصادفی", "counter": "🔢 شمارنده متن",
+    "password": "🔐 رمزساز", "quote": "💬 جمله انگیزشی", "bot_info": "📊 آمار ربات",
+    "note_add": "📝 یادداشت جدید", "note_list": "📒 یادداشت‌ها", "note_clear": "🗑 حذف همه یادداشت‌ها",
+    "tk_new": "🎫 تیکت جدید", "tk_list": "📋 پیگیری تیکت", "tk_msg": "✉️ پیام به مدیر",
+    "wallet": "👛 کیف پول", "daily": "🎁 جایزه روزانه", "referral": "🔗 دعوت دوستان",
+    "top": "🥇 برترین‌ها (سکه)", "ref_top": "👥 برترین دعوت‌کنندگان", "other_bots": "🤖 ربات‌های دیگر ما",
 }
 PREMIUM_FEATURES = {"rps", "slot"}
 
@@ -468,18 +487,24 @@ def _f(k):
 TEMPLATES = {
     "calc": {"title": "🧮 ماشین‌حساب", "start": "سلام {first_name}! 🧮 به ماشین‌حساب خوش آمدید.",
              "items": [_f("calc"), {"label": "ℹ️ راهنما", "kind": "text",
-                                    "response": "چهار عمل اصلی: + - * /\nدرصد: 20% از 150\nتوان: 2^10\nریشه: sqrt(81) یا root(27,3)"}]},
+                                    "response": "چهار عمل اصلی: + - * /\nدرصد: 20% از 150\nتوان: 2^10\nریشه: sqrt(81) یا root(27,3)"},
+                       _f("account")]},
     "dice": {"title": "🎲 تاس و سرگرمی", "start": "سلام {first_name}! 🎲 بیا بازی کنیم.",
-             "items": [_f("dice"), _f("coin"), _f("guess")], "premium_items": [_f("rps"), _f("slot")]},
+             "items": [_f("dice"), _f("coin"), _f("guess"), _f("account")], "premium_items": [_f("rps"), _f("slot")]},
     "quiz": {"title": "❓ آزمون و اطلاعات عمومی", "start": "سلام {first_name}! ❓ آماده آزمون هستی؟",
-             "items": [_f("quiz"), _f("quiz_top"), _f("wallet")]},
+             "items": [_f("quiz"), _f("quiz_top"), _f("make_quiz"), _f("my_quizzes"), _f("account")]},
     "notes": {"title": "📝 یادداشت‌برداری", "start": "سلام {first_name}! 📝 یادداشت‌هایت را اینجا نگه دار.",
-              "items": [_f("note_add"), _f("note_list"), _f("note_clear")]},
+              "items": [_f("note_add"), _f("note_list"), _f("note_clear"), _f("account")]},
     "support": {"title": "🎧 پشتیبانی", "start": "سلام {first_name}! 🎧 چطور می‌توانیم کمک کنیم؟",
-                "items": [_f("tk_new"), _f("tk_list"), _f("tk_msg")]},
+                "items": [_f("tk_new"), _f("tk_list"), _f("tk_msg"), _f("account")]},
+    "font": {"title": "🔤 فونت‌ساز", "start": "سلام {first_name}! 🔤 متنت را به فونت‌های زیبا تبدیل کن.",
+             "items": [_f("font"), _f("account")]},
 }
 
-BUILTIN_VARS = {"user_id", "first_name", "username", "coins", "balance", "level", "rank", "referral_count"}
+BUILTIN_VARS = {"user_id", "first_name", "username", "coins", "balance", "level", "rank", "referral_count", "score",
+                "streak", "bot_users", "bot_messages", "bot_today_messages", "bot_new_today", "bot_name",
+                "bot_username", "date", "time", "jdate", "referral_link", "daily_reward", "referral_reward",
+                "open_tickets", "notes_count"}
 VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 TK_SUBJECTS = ["عمومی", "فنی", "مالی", "سایر"]
 TK_STATUS = {"open": "🟢 باز", "answered": "🔵 پاسخ داده شد", "closed": "⚫ بسته"}
@@ -494,6 +519,213 @@ def display_name(r):
     return r["first_name"] or (("@" + r["username"]) if r["username"] else str(r["user_id"]))
 
 
+# ───────────────────────── ابزارهای جدید ─────────────────────────
+PRICES = [(30, "۱ ماهه", "۱۵,۰۰۰"), (90, "۳ ماهه", "۴۵,۰۰۰"), (365, "۱ ساله", "۱۷۵,۰۰۰")]
+MSG_SEP = "\n⸻\n"
+BACK_LABEL, HOME_LABEL, PANEL_LABEL = "🔙 بازگشت", "🏠 منوی اصلی", "🛠 پنل مدیریت"
+COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 "}
+COLOR_NAMES = {"r": "🔴 قرمز", "g": "🟢 سبز تیره", "b": "🔵 سبز کم‌رنگ", "": "⚪ بدون رنگ"}
+DEFAULT_FORCE_TEXT = "برای استفاده از ربات ابتدا در کانال ما عضو شوید و سپس دکمه «✅ عضو شدم» را بزنید."
+OTHER_BOTS = ("🤖 *ربات‌های دیگر ما*\n\n⭐ *دکمه شیشه ای ساز استار*\n@Glass_star_bot\n\n"
+              "🧮 *ماشین حساب مهندسی*\n@Calculator5bot\n\n✊ *سنگ کاغذ قیچی*\n@MyGameTest_bot\n\n"
+              "🧬*شبیه‌ساز زندگی*\n@Shabihsaz_zendegi_bot")
+QUOTES = ["هر روز یک قدم کوچک، در پایان سال یک مسیر بزرگ است.", "شکست یعنی یک تجربه‌ی تازه، نه پایان راه.",
+          "امروز را بساز؛ فردا از آن تشکر می‌کند.", "پیشرفت یعنی هر روز کمی بهتر از دیروز.",
+          "آرام ولی بی‌وقفه برو؛ مهم ادامه دادن است.", "کار بزرگ با شروعی کوچک و ادامه‌ای مداوم ساخته می‌شود.",
+          "به خودت فرصت بده؛ هیچ‌کس یک‌شبه استاد نشده است.", "تمرکز کن روی کاری که امروز می‌توانی انجام دهی.",
+          "سختی‌ها موقتی‌اند، ولی چیزی که یاد می‌گیری می‌ماند.", "شروع کن؛ کامل شدنش را بعداً درست می‌کنی."]
+MEMBER_CACHE: dict = {}
+FJ_WARNED: set = set()
+SPAMS: dict = {}
+
+
+def disp(i):
+    return COLOR_PREFIX.get(i["color"] or "", "") + i["label"]
+
+
+def split_msgs(r):
+    return [m for m in (r or "").split(MSG_SEP) if m.strip()]
+
+
+def spam_state(key, limit=8, window=10.0, ban=30.0):
+    """None = عادی ، 'warn' = اولین بار محدود شد (یک بار پیام بده) ، 'drop' = ۳۰ ثانیه سکوت کامل"""
+    if len(SPAMS) > 20000:
+        SPAMS.clear()
+    st = SPAMS.setdefault(key, {"dq": deque(maxlen=limit), "until": 0.0})
+    t = time.monotonic()
+    if t < st["until"]:
+        return "drop"
+    st["dq"].append(t)
+    if len(st["dq"]) >= limit and t - st["dq"][0] < window:
+        st["until"] = t + ban
+        st["dq"].clear()
+        return "warn"
+    return None
+
+
+def g2j(gy, gm, gd):
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = 355666 + (365 * gy) + ((gy2 + 3) // 4) - ((gy2 + 99) // 100) + ((gy2 + 399) // 400) + gd + g_d_m[gm - 1]
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm, jd = 1 + days // 31, 1 + days % 31
+    else:
+        jm, jd = 7 + (days - 186) // 30, 1 + (days - 186) % 30
+    return jy, jm, jd
+
+
+def tehran_now():
+    return now() + timedelta(hours=3, minutes=30)
+
+
+def norm_channel(t):
+    t = t.strip()
+    m = re.search(r"(?:ble\.ir|bale\.ai)/([A-Za-z0-9_]+)", t)
+    if m:
+        return "@" + m.group(1)
+    if re.fullmatch(r"-?\d{5,}", t):
+        return t
+    t = t.lstrip("@")
+    return "@" + t if re.fullmatch(r"[A-Za-z0-9_]{3,}", t) else ""
+
+
+async def get_subjects(scope):
+    if scope == 0:
+        return TK_SUBJECTS
+    r = await DB.fetchval("SELECT ticket_subjects FROM bots WHERE id=$1", scope)
+    return [x.strip() for x in (r or "").split("\n") if x.strip()] or TK_SUBJECTS
+
+
+# ----- فونت‌ساز -----
+def _shift(s, up, low, dig=None, exc=None):
+    out = []
+    for ch in s:
+        if exc and ch in exc:
+            out.append(exc[ch])
+        elif "A" <= ch <= "Z" and up:
+            out.append(chr(up + ord(ch) - 65))
+        elif "a" <= ch <= "z" and low:
+            out.append(chr(low + ord(ch) - 97))
+        elif "0" <= ch <= "9" and dig:
+            out.append(chr(dig + ord(ch) - 48))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+_DS = {"C": "ℂ", "H": "ℍ", "N": "ℕ", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "Z": "ℤ"}
+_IT = {"h": "ℎ"}
+_SC = dict(zip("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ"))
+_UD = dict(zip("abcdefghijklmnopqrstuvwxyz", "ɐqɔpǝɟƃɥᴉɾʞlɯuodbɹsʇnʌʍxʎz"))
+_NOJOIN = set("اآأإدذرزژوءةۀ")
+_FA = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _circled(s):
+    out = []
+    for ch in s:
+        if "A" <= ch <= "Z":
+            out.append(chr(0x24B6 + ord(ch) - 65))
+        elif "a" <= ch <= "z":
+            out.append(chr(0x24D0 + ord(ch) - 97))
+        elif "1" <= ch <= "9":
+            out.append(chr(0x2460 + ord(ch) - 49))
+        elif ch == "0":
+            out.append("⓪")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _kashida(s):
+    out = []
+    for i, ch in enumerate(s):
+        out.append(ch)
+        nx = s[i + 1] if i + 1 < len(s) else ""
+        if "\u0600" <= ch <= "\u06FF" and ch.isalpha() and ch not in _NOJOIN and nx and nx.isalpha() \
+                and "\u0600" <= nx <= "\u06FF":
+            out.append("ـ")
+    return "".join(out)
+
+
+FONT_STYLES = [
+    lambda s: _shift(s, 0x1D400, 0x1D41A, 0x1D7CE),
+    lambda s: _shift(s, 0x1D434, 0x1D44E, None, _IT),
+    lambda s: _shift(s, 0x1D5D4, 0x1D5EE, 0x1D7EC),
+    lambda s: _shift(s, 0x1D608, 0x1D622),
+    lambda s: _shift(s, 0x1D63C, 0x1D656),
+    lambda s: _shift(s, 0x1D4D0, 0x1D4EA),
+    lambda s: _shift(s, 0x1D56C, 0x1D586),
+    lambda s: _shift(s, 0x1D538, 0x1D552, 0x1D7D8, _DS),
+    lambda s: _shift(s, 0x1D670, 0x1D68A, 0x1D7F6),
+    _circled,
+    lambda s: _shift(s, 0xFF21, 0xFF41, 0xFF10),
+    lambda s: "".join(_SC.get(c, c) for c in s.lower()),
+    lambda s: "".join(_UD.get(c, c) for c in reversed(s.lower())),
+    lambda s: "".join(c + "\u0336" for c in s),
+    lambda s: "".join(c + "\u0332" for c in s),
+    lambda s: "".join(c + "\u0489" for c in s) if False else s,
+]
+PERSIAN_STYLES = [
+    _kashida,
+    lambda s: _kashida(s).translate(_FA),
+    lambda s: "✨ " + s + " ✨",
+    lambda s: "『" + s + "』",
+    lambda s: "꧁" + s + "꧂",
+    lambda s: "「" + " ".join(s) + "」",
+    lambda s: "•°¤*(¯`★´¯)*¤° " + s + " °¤*(¯´★`¯)*¤°•",
+    lambda s: "🌹 " + s + " 🌹",
+]
+
+
+def font_all(text):
+    text = text.strip()[:60]
+    res, seen = [], set()
+    has_lat = bool(re.search(r"[A-Za-z0-9]", text))
+    has_fa = bool(re.search(r"[\u0600-\u06FF]", text))
+    fns = (FONT_STYLES if has_lat else []) + (PERSIAN_STYLES if has_fa or not has_lat else [])
+    for fn in fns:
+        try:
+            r = fn(text)
+        except Exception:
+            continue
+        if r and r != text and r not in seen:
+            seen.add(r)
+            res.append(r)
+    return "🔤 نتیجه (روی هر خط بزنید و کپی کنید):\n\n" + "\n\n".join(res) if res else "❌ متنی برای تبدیل پیدا نشد."
+
+
+async def is_member(bot, token, uid):
+    ch = (bot["force_channel"] or "").strip()
+    if not ch:
+        return True
+    ck = (bot["id"], uid)
+    if time.monotonic() - MEMBER_CACHE.get(ck, -1e9) < 300:
+        return True
+    try:
+        r = await API.call(token, "getChatMember", {"chat_id": ch, "user_id": uid}, retries=2)
+    except BaleError as e:
+        if bot["id"] not in FJ_WARNED:
+            FJ_WARNED.add(bot["id"])
+            await API.safe_send(token, bot["owner_id"], "⚠️ نتوانستم عضویت کاربران را بررسی کنم. مطمئن شوید ربات در کانال "
+                                                        f"{ch} ادمین است. (تا آن زمان عضویت اجباری اعمال نمی‌شود) — {e.desc or e.code}")
+        await log_error(f"forcejoin:{bot['id']}", str(e))
+        return True
+    if not r:
+        return True
+    if r.get("status") in ("member", "administrator", "creator", "owner"):
+        MEMBER_CACHE[ck] = time.monotonic()
+        return True
+    return False
+
+
 # ───────────────────────── متغیرها ─────────────────────────
 async def render(text, ctx):
     if not text:
@@ -501,15 +733,36 @@ async def render(text, ctx):
     names = set(VAR_RE.findall(text))
     if not names:
         return text
-    bot_pk, uid = ctx.bot["id"], ctx.uid
+    bot = ctx.bot
+    bot_pk, uid = bot["id"], ctx.uid
     cu = await DB.fetchrow("SELECT * FROM child_users WHERE bot_pk=$1 AND user_id=$2", bot_pk, uid)
     coins = cu["coins"] if cu else 0
+    t = tehran_now()
+    jy, jm, jd = g2j(t.year, t.month, t.day)
     vals = {"user_id": uid, "first_name": (ctx.frm or {}).get("first_name") or "",
             "username": (ctx.frm or {}).get("username") or "", "coins": coins, "balance": coins,
-            "level": coins // 100 + 1, "referral_count": cu["referral_count"] if cu else 0}
+            "level": coins // 100 + 1, "referral_count": cu["referral_count"] if cu else 0,
+            "score": cu["score"] if cu else 0, "streak": cu["streak"] if cu else 0,
+            "bot_name": bot["name"], "bot_username": bot["username"], "date": t.strftime("%Y-%m-%d"),
+            "time": t.strftime("%H:%M"), "jdate": f"{jy}/{jm:02d}/{jd:02d}", "daily_reward": bot["daily_reward"],
+            "referral_reward": bot["referral_reward"],
+            "referral_link": f"https://ble.ir/{bot['username']}?start=ref_{uid}"}
     if "rank" in names:
         vals["rank"] = 1 + await DB.fetchval(
             "SELECT count(*) FROM child_users WHERE bot_pk=$1 AND NOT banned AND coins>$2", bot_pk, coins)
+    if "bot_users" in names:
+        vals["bot_users"] = await DB.fetchval("SELECT count(*) FROM child_users WHERE bot_pk=$1", bot_pk)
+    if "bot_messages" in names:
+        vals["bot_messages"] = await DB.fetchval("SELECT COALESCE(sum(messages),0) FROM daily_stats WHERE bot_pk=$1", bot_pk)
+    if "bot_today_messages" in names or "bot_new_today" in names:
+        r = await DB.fetchrow("SELECT messages,new_users FROM daily_stats WHERE bot_pk=$1 AND day=$2", bot_pk, tehran_today())
+        vals["bot_today_messages"] = r["messages"] if r else 0
+        vals["bot_new_today"] = r["new_users"] if r else 0
+    if "open_tickets" in names:
+        vals["open_tickets"] = await DB.fetchval(
+            "SELECT count(*) FROM tickets WHERE bot_pk=$1 AND user_id=$2 AND status<>'closed'", bot_pk, uid)
+    if "notes_count" in names:
+        vals["notes_count"] = await DB.fetchval("SELECT count(*) FROM notes WHERE bot_pk=$1 AND user_id=$2", bot_pk, uid)
     for r in await DB.fetch("SELECT name,value FROM bot_variables WHERE bot_pk=$1", bot_pk):
         vals.setdefault(r["name"], r["value"])
     return VAR_RE.sub(lambda m: str(vals.get(m.group(1), m.group(0))), text)
@@ -572,15 +825,16 @@ async def deliver(scope, user_id, text):
 
 
 async def notify_staff(scope, tid, user_label, text, new):
-    if scope == 0:
-        target, where = ADMIN_ID, "باتینو"
-    else:
-        b = await DB.fetchrow("SELECT owner_id,username FROM bots WHERE id=$1", scope)
-        if not b:
-            return
-        target, where = b["owner_id"], "ربات @" + (b["username"] or "")
     head = "🆕 تیکت جدید" if new else "💬 پیام جدید در تیکت"
-    await API.safe_send(BUILDER_TOKEN, target, f"{head} #{tid} ({where})\n👤 {user_label}\n\n{text[:1500]}",
+    if scope == 0:
+        await API.safe_send(BUILDER_TOKEN, ADMIN_ID, f"{head} #{tid} (باتینو)\n👤 {user_label}\n\n{text[:1500]}",
+                            [[B("🎫 مشاهده و پاسخ", f"sv:{tid}")]])
+        return
+    b = await DB.fetchrow("SELECT owner_id,username,token_enc FROM bots WHERE id=$1", scope)
+    if not b:
+        return
+    # تیکت‌ها در پیوی همان ربات برای مدیر ارسال می‌شود
+    await API.safe_send(dec(b["token_enc"]), b["owner_id"], f"{head} #{tid}\n👤 {user_label}\n\n{text[:1500]}",
                         [[B("🎫 مشاهده و پاسخ", f"sv:{tid}")]])
 
 
@@ -593,9 +847,11 @@ async def ticket_user_ui(ctx, k, p):
                               scope, uid)
         if limit and n >= limit:
             return await send(f"⚠️ حداکثر {limit} تیکت باز مجاز است. ابتدا تیکت‌های قبلی را ببندید.")
-        return await send("موضوع تیکت را انتخاب کنید:", [[B(s, f"ts:{i}")] for i, s in enumerate(TK_SUBJECTS)])
+        subs = await get_subjects(scope)
+        return await send("موضوع تیکت را انتخاب کنید:", [[B(x[:40], f"ts:{i}")] for i, x in enumerate(subs)])
     if k == "ts":
-        await set_state(scope, uid, "tk_msg", {"subject": TK_SUBJECTS[int(p[0])], "tid": None})
+        subs = await get_subjects(scope)
+        await set_state(scope, uid, "tk_msg", {"subject": subs[min(int(p[0]), len(subs) - 1)], "tid": None})
         return await send("✍️ پیام خود را بنویسید. می‌توانید چند پیام بفرستید؛ در پایان «✅ پایان» را بزنید.",
                           [[B("✅ پایان", "tdone")]])
     if k == "tdone":
@@ -654,16 +910,59 @@ async def c_send(ctx, text, rows=None):
 
 
 async def show_child_menu(ctx, parent, header=None):
-    rows = await DB.fetch("SELECT id,label FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
-                          "ORDER BY pos,id", ctx.bot["id"], parent)
-    keyboard = pairs([B(r["label"][:60], f"m:{r['id']}") for r in rows])
+    parent = parent or None
+    pk = ctx.bot["id"]
+    items = await DB.fetch("SELECT * FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
+                           "ORDER BY pos,id", pk, parent)
+    normal = [disp(i) for i in items if not i["glass"] and i["kind"] != "url"]
+    glass = [i for i in items if i["glass"] or i["kind"] == "url"]
+    rows = pairs([{"text": t[:60]} for t in normal])
     if parent:
-        pp = await DB.fetchval("SELECT parent_id FROM menu_items WHERE id=$1", parent)
-        keyboard.append([B("🔙 بازگشت", f"m:{pp or 0}")])
-    text = header or ("منوی اصلی:" if not parent else "زیرمنو:")
-    if not rows and not parent:
+        rows.append([{"text": BACK_LABEL}, {"text": HOME_LABEL}])
+    elif ctx.is_owner:
+        rows.append([{"text": PANEL_LABEL}])
+    if not rows:
+        rows = [[{"text": HOME_LABEL}]]
+    await DB.execute("UPDATE child_users SET cur_menu=$3 WHERE bot_pk=$1 AND user_id=$2", pk, ctx.uid, parent or 0)
+    text = header or "👇 یکی از گزینه‌ها را انتخاب کنید:"
+    if not items and not parent:
         text = (header + "\n\n" if header else "") + "این ربات هنوز منویی ندارد."
-    await c_send(ctx, text, keyboard or None)
+    await c_send(ctx, text, {"keyboard": rows, "resize_keyboard": True})
+    if glass:
+        g = [[U(disp(i), i["response"]) if i["kind"] == "url" else B(disp(i), f"m:{i['id']}")] for i in glass]
+        await c_send(ctx, "🔘 دکمه‌های شیشه‌ای:", g)
+
+
+async def find_item(pk, cur, text):
+    rows = await DB.fetch("SELECT * FROM menu_items WHERE bot_pk=$1 AND NOT glass AND kind<>'url' "
+                          "ORDER BY (parent_id IS NOT DISTINCT FROM $2) DESC, (parent_id IS NULL) DESC, id", pk, cur or None)
+    for r in rows:
+        if disp(r) == text:
+            return r
+    return None
+
+
+async def open_item(ctx, item):
+    kind = item["kind"]
+    if kind == "url":
+        return await c_send(ctx, f"🔗 {item['label']}\n{item['response']}")
+    if kind.startswith("f:"):
+        return await run_feature(ctx, kind[2:], None)
+    n = await DB.fetchval("SELECT count(*) FROM menu_items WHERE parent_id=$1", item["id"])
+    parts = [await render(m, ctx) for m in split_msgs(item["response"])]
+    if n:
+        for t in parts[:-1]:
+            await c_send(ctx, t)
+        return await show_child_menu(ctx, item["id"], parts[-1] if parts else None)
+    for t in parts or ["—"]:
+        await c_send(ctx, t)
+
+
+def panel_ctx(ctx, mid=None, msg=None):
+    p = Ctx(token=ctx.token, chat=ctx.chat, uid=ctx.uid, frm=ctx.frm, scope=0, mid=mid, user=ctx.owner, prem=ctx.prem,
+            admin=False, msg=msg, document=None, ss=-ctx.bot["id"], panel=ctx.bot["id"])
+    p.send = lambda t, rows=None: API.safe_send(p.token, p.chat, t, rows)
+    return p
 
 
 async def child_start(ctx, cu, payload):
@@ -671,11 +970,12 @@ async def child_start(ctx, cu, payload):
     await clear_state(bot["id"], ctx.uid)
     if cu["inserted"] and payload.startswith("ref_"):
         await handle_referral(ctx, payload[4:])
-    if not cu["welcomed"]:
-        if not ctx.prem:
-            await c_send(ctx, WELCOME.replace("@BOT_USERNAME", "@" + (bot["username"] or "")))
-        await DB.execute("UPDATE child_users SET welcomed=TRUE WHERE bot_pk=$1 AND user_id=$2", bot["id"], ctx.uid)
+    if not ctx.prem:  # پلن رایگان: در هر /start آیدی سازنده نمایش داده می‌شود
+        await c_send(ctx, WELCOME.replace("@BOT_USERNAME", "@" + (bot["username"] or "")))
+    await DB.execute("UPDATE child_users SET welcomed=TRUE WHERE bot_pk=$1 AND user_id=$2", bot["id"], ctx.uid)
     await show_child_menu(ctx, None, await render(bot["start_text"], ctx))
+    if payload.startswith("quiz_") and payload[5:].isdigit():
+        await uq_begin(ctx, int(payload[5:]))
 
 
 async def handle_referral(ctx, raw):
@@ -710,25 +1010,28 @@ async def child_callback(ctx, data):
     if k == "m":
         iid = int(p[1])
         if iid == 0:
-            return await show_child_menu(ctx, None, "منوی اصلی:")
+            return await show_child_menu(ctx, None, "🏠 منوی اصلی")
         item = await DB.fetchrow("SELECT * FROM menu_items WHERE id=$1 AND bot_pk=$2", iid, pk)
         if not item:
             return await c_send(ctx, "⚠️ این گزینه دیگر وجود ندارد.")
-        if item["kind"] == "submenu":
-            return await show_child_menu(ctx, item["id"], await render(item["response"] or item["label"], ctx))
-        if item["kind"].startswith("f:"):
-            return await run_feature(ctx, item["kind"][2:], None)
-        return await c_send(ctx, await render(item["response"], ctx) or "—",
-                            [[B("🔙 بازگشت", f"m:{item['parent_id'] or 0}")]])
+        return await open_item(ctx, item)
+    if k == "fj":
+        return await show_child_menu(ctx, None, await render(bot["start_text"], ctx))
+    if k == "pclose" and ctx.is_owner:
+        return await show_child_menu(ctx, None, "🏠 منوی اصلی")
     if k == "f":
         return await run_feature(ctx, p[1], p[2] if len(p) > 2 else None)
     if k == "q":
         return await quiz_answer(ctx, int(p[1]), int(p[2]))
+    if k.startswith("uq"):
+        return await uq_callback(ctx, k, p)
     if k in ("tn", "ts", "tl", "tv", "ta", "tc", "to", "tdone"):
         return await ticket_user_ui(ctx, k, p[1:])
     if k == "nd":
         await DB.execute("DELETE FROM notes WHERE id=$1 AND bot_pk=$2 AND user_id=$3", int(p[1]), pk, uid)
         return await c_send(ctx, "🗑 یادداشت حذف شد.")
+    if ctx.is_owner:  # پنل مدیریت داخل خود ربات
+        return await builder_callback(panel_ctx(ctx, mid=ctx.mid), data)
 
 
 async def quiz_answer(ctx, qid, opt):
@@ -864,6 +1167,48 @@ async def run_feature(ctx, feat, arg):
     if feat == "tk_msg":
         await set_state(pk, uid, "contact")
         return await c_send(ctx, "✉️ پیام خود برای مدیر را بنویسید (لغو: /cancel):")
+    if feat == "account":
+        cu = await DB.fetchrow("SELECT * FROM child_users WHERE bot_pk=$1 AND user_id=$2", pk, uid)
+        rank = 1 + await DB.fetchval("SELECT count(*) FROM child_users WHERE bot_pk=$1 AND NOT banned AND coins>$2",
+                                     pk, cu["coins"])
+        fr = ctx.frm or {}
+        un = "@" + fr["username"] if fr.get("username") else "—"
+        return await c_send(ctx, "👤 حساب کاربری\n\n"
+                                 f"نام: {fr.get('first_name', '')}\nیوزرنیم: {un}\n🆔 شناسه: {uid}\n"
+                                 f"🪙 سکه: {cu['coins']}\n⭐ سطح: {cu['coins'] // 100 + 1}\n🏅 رتبه: {rank}\n"
+                                 f"🏆 امتیاز آزمون: {cu['score']}\n👥 دعوت‌ها: {cu['referral_count']}\n"
+                                 f"📅 عضویت: {fmt_dt(cu['joined_at'])}",
+                            [[B("🎁 جایزه روزانه", "f:daily"), B("💸 انتقال", "f:transfer")],
+                             [B("📜 تاریخچه", "f:history"), B("🔗 دعوت دوستان", "f:referral")]])
+    if feat == "font":
+        await set_state(pk, uid, "font")
+        return await c_send(ctx, "🔤 متن خود را بفرستید (فارسی یا انگلیسی). برای خروج یکی از دکمه‌های منو یا /cancel:")
+    if feat == "date":
+        t = tehran_now()
+        jy, jm, jd = g2j(t.year, t.month, t.day)
+        return await c_send(ctx, f"📅 شمسی: {jy}/{jm:02d}/{jd:02d}\n🗓 میلادی: {t.strftime('%Y-%m-%d')}\n🕒 ساعت (تهران): {t.strftime('%H:%M')}")
+    if feat == "random":
+        await set_state(pk, uid, "rand")
+        return await c_send(ctx, "🎯 کمترین و بیشترین عدد را بفرستید. مثال: 1 100")
+    if feat == "counter":
+        await set_state(pk, uid, "count")
+        return await c_send(ctx, "🔢 متن را بفرستید تا حروف، کلمات و خطوط آن شمرده شود:")
+    if feat == "password":
+        al = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*"
+        pw = ["".join(secrets.choice(al) for _ in range(n)) for n in (10, 14, 18)]
+        return await c_send(ctx, "🔐 رمزهای پیشنهادی:\n\n" + "\n".join(pw), [[B("🔄 دوباره", "f:password")]])
+    if feat == "quote":
+        return await c_send(ctx, "💬 " + random.choice(QUOTES), [[B("🔄 بعدی", "f:quote")]])
+    if feat == "bot_info":
+        return await c_send(ctx, await render("📊 آمار ربات {bot_name} (@{bot_username})\n👥 کاربران: {bot_users}\n"
+                                              "💬 پیام‌ها: {bot_messages}\n📈 پیام امروز: {bot_today_messages}\n"
+                                              "🆕 کاربر جدید امروز: {bot_new_today}", ctx))
+    if feat == "other_bots":
+        return await c_send(ctx, OTHER_BOTS)
+    if feat == "make_quiz":
+        return await uq_new(ctx)
+    if feat == "my_quizzes":
+        return await uq_list(ctx)
     await c_send(ctx, "⚠️ این قابلیت پشتیبانی نمی‌شود.")
 
 
@@ -871,6 +1216,25 @@ async def child_state_input(ctx, st, data, text):
     bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
     if st == "calc":
         return await c_send(ctx, calc(text))
+    if st == "font":
+        return await c_send(ctx, font_all(text))
+    if st == "rand":
+        a = text.translate(_DIG).split()
+        try:
+            lo, hi = int(a[0]), int(a[1])
+            if lo > hi or hi - lo > 10 ** 12:
+                raise ValueError
+        except (ValueError, IndexError):
+            return await c_send(ctx, "❌ مثال: 1 100")
+        return await c_send(ctx, f"🎯 {random.randint(lo, hi)}")
+    if st == "count":
+        nospace = len(re.sub(r"\s", "", text))
+        return await c_send(ctx, "🔢 حروف: %d\nبدون فاصله: %d\nکلمات: %d\nخطوط: %d"
+                            % (len(text), nospace, len(text.split()), len(text.splitlines())))
+    if st in ("uq_title", "uq_q"):
+        return await uq_state(ctx, st, data, text)
+    if st in ("quiz", "uq_take"):
+        return await c_send(ctx, "👆 با دکمه‌های زیر سؤال پاسخ بدهید.")
     if st == "note_add":
         n = await DB.fetchval("SELECT count(*) FROM notes WHERE bot_pk=$1 AND user_id=$2", pk, uid)
         await clear_state(pk, uid)
@@ -881,8 +1245,8 @@ async def child_state_input(ctx, st, data, text):
     if st == "contact":
         await clear_state(pk, uid)
         name = (ctx.frm or {}).get("first_name", "")
-        await API.safe_send(BUILDER_TOKEN, bot["owner_id"],
-                            f"📨 پیام از کاربر {name} ({uid}) در ربات @{bot['username']}:\n\n{text[:2000]}",
+        await API.safe_send(ctx.token, bot["owner_id"],
+                            f"📨 پیام از کاربر {name} ({uid}):\n\n{text[:2000]}",
                             [[B("↩️ پاسخ", f"rp:{pk}:{uid}")]])
         return await c_send(ctx, "✅ پیام شما برای مدیر ارسال شد.")
     if st == "transfer":
@@ -917,6 +1281,63 @@ async def bump_stats(bot_pk, msgs, new):
                      bot_pk, tehran_today(), msgs, new)
 
 
+async def child_text(ctx, text, cu):
+    bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
+    if text.startswith("/"):
+        parts = text.split(None, 1)
+        cmd = parts[0][1:].split("@")[0].lower()
+        arg = parts[1] if len(parts) > 1 else ""
+        if cmd == "start":
+            return await child_start(ctx, cu, arg)
+        if cmd == "cancel":
+            await clear_state(pk, uid)
+            if ctx.is_owner:
+                await clear_state(-pk, uid)
+            return await show_child_menu(ctx, cu["cur_menu"] or None, "❎ لغو شد.")
+        if cmd == "admin" and ctx.is_owner:
+            await clear_state(-pk, uid)
+            return await bot_panel(panel_ctx(ctx), pk)
+        r = await DB.fetchval("SELECT response FROM bot_commands WHERE bot_pk=$1 AND command=$2", pk, cmd)
+        if r is not None:
+            for m in split_msgs(r) or ["—"]:
+                await c_send(ctx, await render(m, ctx))
+            return
+        if cmd == "menu":
+            return await show_child_menu(ctx, None)
+        if cmd in ("wallet", "daily", "top", "referral"):
+            return await run_feature(ctx, cmd, None)
+        return await c_send(ctx, "❔ دستور نامعتبر است. /menu")
+    cur = cu["cur_menu"] or 0
+    special = None
+    if text == BACK_LABEL:
+        special = await DB.fetchval("SELECT parent_id FROM menu_items WHERE id=$1", cur) if cur else None
+    elif text == HOME_LABEL:
+        special = None
+    elif text == PANEL_LABEL and ctx.is_owner:
+        await clear_state(pk, uid)
+        await clear_state(-pk, uid)
+        return await bot_panel(panel_ctx(ctx), pk)
+    else:
+        item = await find_item(pk, cur, text)
+        if item:
+            await clear_state(pk, uid)
+            if ctx.is_owner:
+                await clear_state(-pk, uid)
+            return await open_item(ctx, item)
+        special = -1
+    if special != -1:  # دکمه بازگشت / منوی اصلی
+        await clear_state(pk, uid)
+        return await show_child_menu(ctx, special)
+    if ctx.is_owner:
+        pst, pdata = await get_state(-pk, uid)
+        if pst:
+            return await builder_state_input(panel_ctx(ctx, msg=ctx.msg), pst, pdata, text)
+    st, sd = await get_state(pk, uid)
+    if st:
+        return await child_state_input(ctx, st, sd, text)
+    await show_child_menu(ctx, cur or None)
+
+
 async def child_handler(bot_pk, token, upd):
     bot = await DB.fetchrow("SELECT * FROM bots WHERE id=$1", bot_pk)
     if not bot or not bot["active"]:
@@ -925,12 +1346,12 @@ async def child_handler(bot_pk, token, upd):
     if not owner or owner["banned"]:
         return
     cq, msg = upd.get("callback_query"), upd.get("message")
-    text = data = None
+    text = data = mid = None
     if cq:
         frm = cq.get("from") or {}
         m = cq.get("message") or {}
         chat_id = (m.get("chat") or {}).get("id") or frm.get("id")
-        data = cq.get("data") or ""
+        data, mid = cq.get("data") or "", m.get("message_id")
     elif msg:
         frm = msg.get("from") or {}
         if (msg.get("chat") or {}).get("type") not in (None, "private"):
@@ -940,8 +1361,16 @@ async def child_handler(bot_pk, token, upd):
     else:
         return
     uid = frm.get("id")
-    if not uid or frm.get("is_bot") or spam_hit((bot_pk, uid)):
+    if not uid or frm.get("is_bot"):
         return
+    is_owner = uid == bot["owner_id"]
+    if bot["antispam"] and not is_owner:
+        r = spam_state((bot_pk, uid))
+        if r == "drop":
+            return
+        if r == "warn":  # فقط یک بار پیام می‌دهد، سپس ۳۰ ثانیه سکوت کامل
+            await API.safe_send(token, chat_id, "⏳ تعداد پیام‌های شما زیاد است؛ تا ۳۰ ثانیه ربات پاسخی نمی‌دهد.")
+            return
     cu = await DB.fetchrow("""INSERT INTO child_users(bot_pk,user_id,first_name,username) VALUES($1,$2,$3,$4)
         ON CONFLICT(bot_pk,user_id) DO UPDATE SET first_name=EXCLUDED.first_name,username=EXCLUDED.username,
         last_seen=now(),unreachable=FALSE RETURNING *, (xmax = 0) AS inserted""",
@@ -949,38 +1378,187 @@ async def child_handler(bot_pk, token, upd):
     await bump_stats(bot_pk, 1, 1 if cu["inserted"] else 0)
     if cu["banned"]:
         return
-    ctx = Ctx(bot=bot, owner=owner, prem=is_premium(owner), token=token, chat=chat_id, uid=uid, frm=frm, scope=bot_pk)
+    ctx = Ctx(bot=bot, owner=owner, prem=is_premium(owner), token=token, chat=chat_id, uid=uid, frm=frm,
+              scope=bot_pk, is_owner=is_owner, mid=mid, msg=msg)
     ctx.send = lambda t, rows=None: c_send(ctx, t, rows)
     if cq:
         await API.safe(token, "answerCallbackQuery", {"callback_query_id": cq.get("id")})
+    if bot["force_join"] and bot["force_channel"] and not is_owner and not await is_member(bot, token, uid):
+        ch = bot["force_channel"]
+        rows = [[U("📢 عضویت در کانال", f"https://ble.ir/{ch[1:]}")]] if ch.startswith("@") else []
+        rows.append([B("✅ عضو شدم", "fj")])
+        return await c_send(ctx, bot["force_text"] or DEFAULT_FORCE_TEXT, rows)
+    if cq:
         return await child_callback(ctx, data)
     if text is None:
         st, _ = await get_state(bot_pk, uid)
         if st:
             await c_send(ctx, "⚠️ فقط پیام متنی پشتیبانی می‌شود.")
         return
-    text = text.strip()
-    if text.startswith("/"):
-        parts = text.split(None, 1)
-        cmd = parts[0][1:].split("@")[0].lower()
-        arg = parts[1] if len(parts) > 1 else ""
-        if cmd == "start":
-            return await child_start(ctx, cu, arg)
-        if cmd == "cancel":
-            await clear_state(bot_pk, uid)
-            return await show_child_menu(ctx, None, "❎ لغو شد.")
-        r = await DB.fetchval("SELECT response FROM bot_commands WHERE bot_pk=$1 AND command=$2", bot_pk, cmd)
-        if r is not None:
-            return await c_send(ctx, await render(r, ctx))
-        if cmd == "menu":
-            return await show_child_menu(ctx, None)
-        if cmd in ("wallet", "daily", "top", "referral"):
-            return await run_feature(ctx, cmd, None)
-        return await c_send(ctx, "❔ دستور نامعتبر است. /menu")
-    st, sd = await get_state(bot_pk, uid)
-    if st:
-        return await child_state_input(ctx, st, sd, text)
-    await show_child_menu(ctx, None)
+    await child_text(ctx, text.strip(), cu)
+
+
+# ───────────────────────── آزمون‌ساز کاربری ─────────────────────────
+MAX_Q = 30
+
+
+async def uq_new(ctx):
+    pk, uid = ctx.bot["id"], ctx.uid
+    n = await DB.fetchval("SELECT count(*) FROM user_quizzes WHERE bot_pk=$1 AND creator_id=$2", pk, uid)
+    if n >= (20 if ctx.prem else 5):
+        return await c_send(ctx, "⚠️ به سقف تعداد آزمون رسیده‌اید. از «آزمون‌های من» یکی را حذف کنید.")
+    await set_state(pk, uid, "uq_title")
+    await c_send(ctx, "🧩 ساخت آزمون\n\nعنوان آزمون را بفرستید (لغو: /cancel):")
+
+
+async def uq_state(ctx, st, data, text):
+    pk, uid = ctx.bot["id"], ctx.uid
+    if st == "uq_title":
+        qid = await DB.fetchval("INSERT INTO user_quizzes(bot_pk,creator_id,title) VALUES($1,$2,$3) RETURNING id",
+                                pk, uid, text[:100])
+        await set_state(pk, uid, "uq_q", {"qz": qid, "step": "text"})
+        return await c_send(ctx, "❓ متن سؤال ۱ را بفرستید:")
+    qid, step = data.get("qz"), data.get("step")
+    z = await DB.fetchrow("SELECT * FROM user_quizzes WHERE id=$1 AND creator_id=$2 AND bot_pk=$3", qid, uid, pk)
+    if not z:
+        await clear_state(pk, uid)
+        return await c_send(ctx, "⚠️ آزمون پیدا نشد.")
+    if step == "text":
+        await set_state(pk, uid, "uq_q", {"qz": qid, "step": "opts", "q": text[:300]})
+        return await c_send(ctx, "گزینه‌ها را بفرستید؛ هر گزینه در یک خط (۲ تا ۶ گزینه):")
+    if step == "opts":
+        opts = [o.strip()[:60] for o in text.split("\n") if o.strip()]
+        if not 2 <= len(opts) <= 6:
+            return await c_send(ctx, "❌ بین ۲ تا ۶ گزینه، هر کدام در یک خط بفرستید.")
+        await set_state(pk, uid, "uq_q", {"qz": qid, "step": "correct", "q": data["q"], "o": opts})
+        return await c_send(ctx, "✅ شماره گزینه‌ی درست را بفرستید (از 1 تا " + str(len(opts)) + "):")
+    if step == "correct":
+        v = text.translate(_DIG).strip()
+        if not v.isdigit() or not 1 <= int(v) <= len(data["o"]):
+            return await c_send(ctx, "❌ شماره نامعتبر است.")
+        qs = list(z["questions"]) + [{"q": data["q"], "o": data["o"], "c": int(v) - 1}]
+        await DB.execute("UPDATE user_quizzes SET questions=$2 WHERE id=$1", qid, qs)
+        await clear_state(pk, uid)
+        rows = ([[B("➕ سؤال بعدی", f"uqn:{qid}")]] if len(qs) < MAX_Q else []) + [[B("✅ پایان و انتشار", f"uqf:{qid}")]]
+        return await c_send(ctx, f"✅ سؤال {len(qs)} ثبت شد.", rows)
+
+
+def uq_link(ctx, qid):
+    return f"https://ble.ir/{ctx.bot['username']}?start=quiz_{qid}"
+
+
+async def uq_list(ctx):
+    rows = await DB.fetch("SELECT id,title,status FROM user_quizzes WHERE bot_pk=$1 AND creator_id=$2 ORDER BY id DESC LIMIT 20",
+                          ctx.bot["id"], ctx.uid)
+    if not rows:
+        return await c_send(ctx, "هنوز آزمونی نساخته‌اید.", [[B("🧩 ساخت آزمون", "f:make_quiz")]])
+    st = {"open": "🟢", "closed": "🔴", "draft": "📝"}
+    await c_send(ctx, "📋 آزمون‌های شما:", [[B(f"{st.get(r['status'], '')} #{r['id']} {r['title'][:30]}", f"uqv:{r['id']}")] for r in rows]
+                 + [[B("🧩 ساخت آزمون جدید", "f:make_quiz")]])
+
+
+async def uq_own(ctx, qid):
+    return await DB.fetchrow("SELECT * FROM user_quizzes WHERE id=$1 AND creator_id=$2 AND bot_pk=$3", qid, ctx.uid, ctx.bot["id"])
+
+
+async def uq_ask(ctx, z, i):
+    q = z["questions"][i]
+    await c_send(ctx, f"❓ سؤال {i + 1} از {len(z['questions'])}\n\n{q['q']}",
+                 [[B(o, f"uqa:{z['id']}:{i}:{j}")] for j, o in enumerate(q["o"])])
+
+
+async def uq_begin(ctx, qid):
+    pk, uid = ctx.bot["id"], ctx.uid
+    z = await DB.fetchrow("SELECT * FROM user_quizzes WHERE id=$1 AND bot_pk=$2", qid, pk)
+    if not z or z["status"] != "open" or not z["questions"]:
+        return await c_send(ctx, "⚠️ این آزمون وجود ندارد یا بسته شده است.")
+    if z["creator_id"] == uid:
+        return await c_send(ctx, f"این آزمون خودتان است. لینک را برای دیگران بفرستید:\n{uq_link(ctx, qid)}")
+    done = await DB.fetchrow("SELECT score,total FROM quiz_answers WHERE quiz_id=$1 AND user_id=$2", qid, uid)
+    if done:
+        return await c_send(ctx, f"شما قبلاً در این آزمون شرکت کرده‌اید: {done['score']} از {done['total']}")
+    await set_state(pk, uid, "uq_take", {"qz": qid, "i": 0, "a": []})
+    await c_send(ctx, f"📝 آزمون «{z['title']}» شروع شد. موفق باشید!")
+    await uq_ask(ctx, z, 0)
+
+
+async def uq_callback(ctx, k, p):
+    pk, uid = ctx.bot["id"], ctx.uid
+    qid = int(p[1])
+    if k == "uqt":
+        return await uq_begin(ctx, qid)
+    if k == "uqa":
+        i, opt = int(p[2]), int(p[3])
+        st, d = await get_state(pk, uid)
+        if st != "uq_take" or d.get("qz") != qid or d.get("i") != i:
+            return await c_send(ctx, "این سؤال قبلاً پاسخ داده شده است.")
+        z = await DB.fetchrow("SELECT * FROM user_quizzes WHERE id=$1 AND bot_pk=$2", qid, pk)
+        if not z:
+            return
+        qs = z["questions"]
+        a = d["a"] + [opt]
+        if i + 1 < len(qs):
+            await set_state(pk, uid, "uq_take", {"qz": qid, "i": i + 1, "a": a})
+            return await uq_ask(ctx, z, i + 1)
+        score = sum(1 for n, q in enumerate(qs) if a[n] == q["c"])
+        name = (ctx.frm or {}).get("first_name") or (ctx.frm or {}).get("username") or str(uid)
+        await DB.execute("INSERT INTO quiz_answers(quiz_id,user_id,name,answers,score,total) VALUES($1,$2,$3,$4,$5,$6) "
+                         "ON CONFLICT DO NOTHING", qid, uid, name, a, score, len(qs))
+        await clear_state(pk, uid)
+        review = "\n".join(f"{n + 1}. {'✅' if a[n] == q['c'] else '❌'} {q['o'][q['c']]}" for n, q in enumerate(qs))
+        await c_send(ctx, f"🏁 پایان آزمون!\nامتیاز شما: {score} از {len(qs)}\n\nپاسخ‌های درست:\n{review}"[:3900])
+        await API.safe_send(ctx.token, z["creator_id"],
+                            f"📥 پاسخ جدید در آزمون «{z['title']}»\n👤 {name} ({uid})\n🏁 {score} از {len(qs)}\n"
+                            f"پاسخ‌ها: {', '.join(str(x + 1) for x in a)}", [[B("📊 همه نتایج", f"uqr:{qid}:0")]])
+        return
+    z = await uq_own(ctx, qid)
+    if not z:
+        return await c_send(ctx, "⚠️ آزمون پیدا نشد.")
+    if k == "uqn":
+        if len(z["questions"]) >= MAX_Q:
+            return await c_send(ctx, "به سقف تعداد سؤال رسیده‌اید.")
+        await set_state(pk, uid, "uq_q", {"qz": qid, "step": "text"})
+        return await c_send(ctx, f"❓ متن سؤال {len(z['questions']) + 1} را بفرستید:")
+    if k == "uqf":
+        if not z["questions"]:
+            return await c_send(ctx, "⚠️ حداقل یک سؤال لازم است.")
+        await DB.execute("UPDATE user_quizzes SET status='open' WHERE id=$1", qid)
+        return await c_send(ctx, f"🎉 آزمون «{z['title']}» منتشر شد!\n\nلینک شرکت در آزمون:\n{uq_link(ctx, qid)}\n\n"
+                                 "نتیجه‌ی همه شرکت‌کنندگان در «آزمون‌های من» برای شما جمع می‌شود.",
+                            [[B("📊 نتایج", f"uqr:{qid}:0")]])
+    if k == "uqv":
+        n = await DB.fetchval("SELECT count(*) FROM quiz_answers WHERE quiz_id=$1", qid)
+        return await c_send(ctx, f"📋 {z['title']}\nوضعیت: {z['status']}\nسؤال‌ها: {len(z['questions'])}\nشرکت‌کنندگان: {n}\n"
+                                 f"🔗 {uq_link(ctx, qid)}",
+                            [[B("📊 نتایج", f"uqr:{qid}:0"), B("📄 فایل نتایج", f"uqd:{qid}")],
+                             [B("🔒 بستن/باز کردن", f"uqc:{qid}"), B("🗑 حذف", f"uqx:{qid}")]])
+    if k == "uqc":
+        await DB.execute("UPDATE user_quizzes SET status=CASE WHEN status='open' THEN 'closed' ELSE 'open' END WHERE id=$1", qid)
+        return await c_send(ctx, "✅ وضعیت آزمون تغییر کرد.", [[B("🔙", f"uqv:{qid}")]])
+    if k == "uqx":
+        await DB.execute("DELETE FROM quiz_answers WHERE quiz_id=$1", qid)
+        await DB.execute("DELETE FROM user_quizzes WHERE id=$1", qid)
+        return await c_send(ctx, "🗑 آزمون حذف شد.")
+    if k == "uqr":
+        page, size = int(p[2]), 10
+        tot = await DB.fetchval("SELECT count(*) FROM quiz_answers WHERE quiz_id=$1", qid)
+        rows = await DB.fetch("SELECT * FROM quiz_answers WHERE quiz_id=$1 ORDER BY score DESC, id LIMIT $2 OFFSET $3",
+                              qid, size, page * size)
+        lines = [f"{page * size + n + 1}. {r['name']} ({r['user_id']}) — {r['score']}/{r['total']} | " +
+                 ",".join(str(x + 1) for x in r["answers"]) for n, r in enumerate(rows)]
+        nav = ([B("◀️", f"uqr:{qid}:{page - 1}")] if page else []) + ([B("▶️", f"uqr:{qid}:{page + 1}")] if (page + 1) * size < tot else [])
+        return await c_send(ctx, f"📊 نتایج «{z['title']}» ({tot} نفر)\n(نام — امتیاز | شماره گزینه‌های انتخابی)\n\n" +
+                            ("\n".join(lines) or "هنوز کسی شرکت نکرده."), ([nav] if nav else []) + [[B("📄 فایل نتایج", f"uqd:{qid}")]])
+    if k == "uqd":
+        rows = await DB.fetch("SELECT * FROM quiz_answers WHERE quiz_id=$1 ORDER BY score DESC, id", qid)
+        q = lambda x: '"' + str(x).replace('"', '""') + '"'
+        csv = "user_id,name,score,total,answers\n" + "\n".join(
+            f"{r['user_id']},{q(r['name'])},{r['score']},{r['total']},{q('-'.join(str(x + 1) for x in r['answers']))}" for r in rows)
+        try:
+            await API.call(ctx.token, "sendDocument", {"chat_id": ctx.chat, "caption": z["title"]},
+                           files={"document": (f"quiz-{qid}.csv", ("\ufeff" + csv).encode("utf-8"))}, timeout=60)
+        except BaleError as e:
+            await c_send(ctx, f"❌ ارسال فایل ناموفق بود ({e.desc or e.code}). از لیست نتایج استفاده کنید.")
 
 
 # ───────────────────────── اجرای هم‌زمان ربات‌ها (Poller) ─────────────────────────
@@ -1101,15 +1679,29 @@ async def show(ctx, text, rows=None):
     await API.safe_send(ctx.token, ctx.chat, text, rows)
 
 
+def builder_kb(admin):
+    rows = [["🤖 ربات‌های من", "➕ افزودن ربات"], ["💎 اشتراک", "👤 حساب من"],
+            ["🎫 پشتیبانی باتینو", "🤖 ربات‌های دیگر ما"], ["📚 راهنما"]]
+    if admin:
+        rows[-1].append("🛠 پنل مدیریت")
+    return {"keyboard": [[{"text": t} for t in r] for r in rows], "resize_keyboard": True}
+
+
+BUILDER_BTNS = {"🤖 ربات‌های من": "bots", "➕ افزودن ربات": "add", "💎 اشتراک": "sub", "👤 حساب من": "acc",
+                "🎫 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad"}
+
+
 async def home(ctx, note=None):
-    await clear_state(0, ctx.uid)
-    await show(ctx, (note + "\n\n" if note else "") +
-               "🤖 به باتینو خوش آمدید!\nاینجا می‌توانید بدون کدنویسی برای پیام‌رسان بله ربات بسازید.",
-               main_rows(ctx.admin))
+    await clear_state(ctx.ss, ctx.uid)
+    if ctx.panel:
+        return await bot_panel(ctx, ctx.panel)
+    await API.safe_send(ctx.token, ctx.chat, (note + "\n\n" if note else "") +
+                        "🤖 به باتینو خوش آمدید!\nاینجا می‌توانید بدون کدنویسی برای پیام‌رسان بله ربات بسازید.",
+                        builder_kb(ctx.admin))
 
 
 async def ask(ctx, state, data, prompt, back="home"):
-    await set_state(0, ctx.uid, state, data)
+    await set_state(ctx.ss, ctx.uid, state, data)
     await show(ctx, prompt + "\n\n(لغو: /cancel)", [[B("❌ لغو", back)]])
 
 
@@ -1142,18 +1734,23 @@ async def builder_handler(key, token, upd):
     uid = frm.get("id")
     if not uid or frm.get("is_bot"):
         return
+    admin = uid == ADMIN_ID
+    if not admin:  # ضداسپم ربات اصلی: ۳۰ ثانیه سکوت کامل، فقط یک بار اعلام می‌شود
+        r = spam_state(("b", uid))
+        if r == "drop":
+            return
+        if r == "warn":
+            await API.safe_send(token, chat_id, "⏳ تعداد پیام‌های شما زیاد است؛ تا ۳۰ ثانیه ربات پاسخی نمی‌دهد.")
+            return
     user = await DB.fetchrow("""INSERT INTO users(user_id,first_name,username) VALUES($1,$2,$3)
         ON CONFLICT(user_id) DO UPDATE SET first_name=EXCLUDED.first_name,username=EXCLUDED.username RETURNING *""",
                              uid, frm.get("first_name") or "", frm.get("username") or "")
-    admin = uid == ADMIN_ID
     if user["banned"] and not admin:
         if text:
             await API.safe_send(token, chat_id, "⛔ حساب شما مسدود شده است.")
         return
-    if spam_hit(("b", uid)):
-        return
     ctx = Ctx(token=token, chat=chat_id, uid=uid, frm=frm, scope=0, mid=mid, user=user,
-              prem=is_premium(user), admin=admin, msg=msg, document=document)
+              prem=is_premium(user), admin=admin, msg=msg, document=document, ss=0, panel=None)
     ctx.send = lambda t, rows=None: API.safe_send(token, chat_id, t, rows)
     if cq:
         await API.safe(token, "answerCallbackQuery", {"callback_query_id": cq.get("id")})
@@ -1170,12 +1767,17 @@ async def builder_text(ctx, text):
             return await (help_screen(ctx) if cmd == "help" else home(ctx))
         if cmd == "cancel":
             return await home(ctx, "❎ لغو شد.")
-        if ctx.admin:
+        if ctx.admin:  # /admin و دستورات مدیریتی فقط برای آیدی ادمین
             r = await admin_command(ctx, cmd, arg)
             if r is not False:
                 return
         return await ctx.send("❔ دستور نامعتبر. /menu")
-    st, data = await get_state(0, uid)
+    if text in BUILDER_BTNS:
+        if BUILDER_BTNS[text] == "ad" and not ctx.admin:
+            return
+        await clear_state(ctx.ss, uid)
+        return await builder_callback(ctx, BUILDER_BTNS[text])
+    st, data = await get_state(ctx.ss, uid)
     if st:
         return await builder_state_input(ctx, st, data, text)
     await home(ctx)
@@ -1184,8 +1786,9 @@ async def builder_text(ctx, text):
 async def help_screen(ctx):
     await show(ctx, "📚 راهنما\n\n1️⃣ «افزودن ربات» → توکن ربات خود را از @botfather بله بگیرید و بفرستید.\n"
                     "2️⃣ از «ربات‌های من» ربات را باز کنید؛ منو، دستورات و متغیرها را بسازید یا یک قالب آماده بگذارید.\n"
-                    "3️⃣ با «پیش‌نمایش و بررسی» تنظیمات را آزمایش کنید و سپس ربات را روشن کنید.\n\n"
-                    "متغیرهای قابل استفاده در متن‌ها:\n{user_id} {first_name} {username} {coins} {balance} {level} {rank} {referral_count}",
+                    "3️⃣ با «پیش‌نمایش و بررسی» تنظیمات را آزمایش کنید و سپس ربات را روشن کنید.\n"
+                    "4️⃣ پس از روشن‌شدن، داخل خود ربات با /admin (یا دکمه «🛠 پنل مدیریت») همه‌چیز را مدیریت کنید.\n\n"
+                    "متغیرهای قابل استفاده در متن‌ها:\n{user_id} {first_name} {username} {coins} {balance} {level} {rank} {referral_count} {score} {streak} {bot_users} {bot_messages} {bot_today_messages} {bot_new_today} {bot_name} {bot_username} {date} {time} {jdate} {referral_link} {daily_reward} {referral_reward} {open_tickets} {notes_count}",
                [[B("🏠 خانه", "home")]])
 
 
@@ -1210,14 +1813,19 @@ async def bot_panel(ctx, pk):
            f"آخرین ارتباط موفق: {fmt_dt(b['last_ok'])}\n👥 کاربران: {users}")
     if b["last_error"]:
         txt += f"\nآخرین خطا: {b['last_error'][:120]}"
-    rows = [[B("🔴 خاموش کردن" if b["active"] else "🟢 روشن کردن", f"bt:{pk}")],
-            [B("🧩 منوساز", f"mb:{pk}:0"), B("📦 قالب‌ها", f"tp:{pk}")],
-            [B("⌨️ دستورات", f"cm:{pk}"), B("🧮 متغیرها", f"vr:{pk}")],
-            [B("✏️ ویرایش", f"be:{pk}"), B("🧪 پیش‌نمایش و بررسی", f"pv:{pk}:0")],
-            [B("📢 پیام همگانی", f"bc:{pk}"), B("📊 آمار", f"st:{pk}")],
-            [B("💰 مدیریت سکه", f"co:{pk}"), B("🎫 تیکت‌ها", f"sl:{pk}:0")],
-            [B("🔄 بروزرسانی اطلاعات", f"bi:{pk}"), B("🗑 حذف", f"bd:{pk}")],
-            [B("🔙 بازگشت", "bots" if not ctx.admin or b["owner_id"] == ctx.uid else "adbl:0")]]
+    rows = []
+    if not ctx.panel:
+        rows.append([B("🔴 خاموش کردن" if b["active"] else "🟢 روشن کردن", f"bt:{pk}")])
+    rows += [[B("🧩 منوساز", f"mb:{pk}:0"), B("📦 قالب‌ها", f"tp:{pk}")],
+             [B("⌨️ دستورات", f"cm:{pk}"), B("🧮 متغیرها", f"vr:{pk}")],
+             [B("⚙️ تنظیمات", f"be:{pk}"), B("🧪 پیش‌نمایش و بررسی", f"pv:{pk}:0")],
+             [B("📢 اطلاع‌رسانی", f"bc:{pk}"), B("📊 آمار", f"st:{pk}")],
+             [B("💰 مدیریت سکه", f"co:{pk}"), B("🎫 تیکت‌ها", f"sl:{pk}:0")]]
+    if not ctx.panel:
+        rows.append([B("🔄 بروزرسانی اطلاعات", f"bi:{pk}"), B("🗑 حذف", f"bd:{pk}")])
+        rows.append([B("🔙 بازگشت", "bots" if not ctx.admin or b["owner_id"] == ctx.uid else "adbl:0")])
+    else:
+        rows.append([B("🏠 بستن پنل", "pclose")])
     await show(ctx, txt, rows)
 
 
@@ -1244,10 +1852,10 @@ async def validate_bot(b):
         if (i["parent_id"], lab) in seen:
             warns.append(f"برچسب تکراری: «{lab}»")
         seen.add((i["parent_id"], lab))
-        if i["kind"] == "submenu" and i["id"] not in parents:
-            errs.append(f"زیرمنوی «{lab}» هیچ دکمه‌ای ندارد.")
-        if i["kind"] == "text" and not (i["response"] or "").strip():
+        if i["kind"] == "text" and not (i["response"] or "").strip() and i["id"] not in parents:
             errs.append(f"دکمه «{lab}» پاسخ ندارد.")
+        if i["kind"] == "url" and not (i["response"] or "").startswith("http"):
+            errs.append(f"لینک دکمه «{lab}» نامعتبر است.")
         if i["kind"].startswith("f:"):
             f = i["kind"][2:]
             if f not in FEATURES:
@@ -1265,7 +1873,11 @@ async def validate_bot(b):
 
 
 SAMPLE = {"user_id": "123456", "first_name": "کاربر نمونه", "username": "sample", "coins": "50",
-          "balance": "50", "level": "1", "rank": "1", "referral_count": "0"}
+          "balance": "50", "level": "1", "rank": "1", "referral_count": "0", "score": "3", "streak": "2",
+          "bot_users": "120", "bot_messages": "3400", "bot_today_messages": "85", "bot_new_today": "7",
+          "bot_name": "ربات نمونه", "bot_username": "sample_bot", "date": "2026-01-01", "time": "12:00",
+          "jdate": "1404/10/11", "referral_link": "https://ble.ir/sample_bot?start=ref_123456",
+          "daily_reward": "10", "referral_reward": "20", "open_tickets": "0", "notes_count": "2"}
 
 
 async def sample_render(text, pk):
@@ -1291,15 +1903,20 @@ async def preview(ctx, pk, iid):
         if not item:
             return await show(ctx, "⚠️ پیدا نشد.", [[B("🔙", f"pv:{pk}:0")]])
         back = [[B("🔙 بازگشت", f"pv:{pk}:{item['parent_id'] or 0}")]]
-        if item["kind"] == "text":
-            return await show(ctx, "🧪 پاسخ این دکمه:\n\n" + (await sample_render(item["response"], pk) or "— خالی —"), back)
+        n = await DB.fetchval("SELECT count(*) FROM menu_items WHERE parent_id=$1", iid)
+        if item["kind"] == "url":
+            return await show(ctx, f"🧪 دکمه لینک: {item['response']}", back)
         if item["kind"].startswith("f:"):
             return await show(ctx, f"🧪 این دکمه ویژگی «{FEATURES.get(item['kind'][2:], 'نامعلوم')}» را اجرا می‌کند؛ "
                                    "آزمایش کامل آن از داخل خود ربات انجام می‌شود.", back)
-        head, parent = "🧪 زیرمنو: " + await sample_render(item["response"] or item["label"], pk), iid
-    items = await DB.fetch("SELECT id,label FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
+        msgs = [await sample_render(m, pk) for m in split_msgs(item["response"])]
+        body = "\n— پیام بعدی —\n".join(msgs) or "— خالی —"
+        if not n:
+            return await show(ctx, "🧪 پاسخ این دکمه:\n\n" + body, back)
+        head, parent = "🧪 " + body, iid
+    items = await DB.fetch("SELECT * FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
                            "ORDER BY pos,id", pk, parent)
-    rows = pairs([B(i["label"][:40], f"pv:{pk}:{i['id']}") for i in items])
+    rows = pairs([B(disp(i)[:40], f"pv:{pk}:{i['id']}") for i in items])
     if parent:
         pp = await DB.fetchval("SELECT parent_id FROM menu_items WHERE id=$1", parent)
         rows.append([B("🔙 بازگشت", f"pv:{pk}:{pp or 0}")])
@@ -1338,6 +1955,9 @@ async def delete_bot_data(pk):
     for t in ("tickets", "notes", "transactions", "daily_stats", "user_state", "broadcast_log"):
         col = "scope" if t == "user_state" else "bot_pk"
         await DB.execute(f"DELETE FROM {t} WHERE {col}=$1", pk)
+    await DB.execute("DELETE FROM user_state WHERE scope=$1", -pk)
+    await DB.execute("DELETE FROM quiz_answers WHERE quiz_id IN (SELECT id FROM user_quizzes WHERE bot_pk=$1)", pk)
+    await DB.execute("DELETE FROM user_quizzes WHERE bot_pk=$1", pk)
     await DB.execute("DELETE FROM bots WHERE id=$1", pk)
 
 
@@ -1347,24 +1967,27 @@ async def menu_builder(ctx, pk, parent):
     if not b:
         return
     par = parent or None
-    items = await DB.fetch("SELECT id,label,kind FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
-                           "ORDER BY pos,id", pk, par)
+    items = await DB.fetch("SELECT m.*,(SELECT count(*) FROM menu_items c WHERE c.parent_id=m.id) AS n FROM menu_items m "
+                           "WHERE m.bot_pk=$1 AND m.parent_id IS NOT DISTINCT FROM $2 ORDER BY m.pos,m.id", pk, par)
     rows = []
     for i in items:
-        r = [B(("📂 " if i["kind"] == "submenu" else "⚙️ " if i["kind"].startswith("f:") else "🔘 ") + i["label"][:30],
-               f"mi:{pk}:{i['id']}")]
-        if i["kind"] == "submenu":
-            r.append(B("باز کردن ▶️", f"mb:{pk}:{i['id']}"))
+        icon = "🔗" if i["kind"] == "url" else "⚙️" if i["kind"].startswith("f:") else "🪟" if i["glass"] else "🔘"
+        r = [B(f"{icon} {disp(i)[:30]}", f"mi:{pk}:{i['id']}")]
+        if i["n"]:
+            r.append(B(f"▶️ زیرمجموعه ({i['n']})", f"mb:{pk}:{i['id']}"))
         rows.append(r)
-    rows += [[B("➕ دکمه متنی", f"ma:{pk}:{parent}:t"), B("➕ زیرمنو", f"ma:{pk}:{parent}:s")],
-             [B("⚙️ دکمه ویژگی (بازی/تیکت/...)", f"mf:{pk}:{parent}")]]
+    rows += [[B("➕ دکمه متنی", f"ma:{pk}:{parent}:t"), B("➕ دکمه لینک", f"ma:{pk}:{parent}:u")],
+             [B("⚙️ دکمه ویژگی (بازی/تیکت/فونت/...)", f"mf:{pk}:{parent}")]]
     if parent:
         pp = await DB.fetchval("SELECT parent_id FROM menu_items WHERE id=$1", parent)
         rows.append([B("🔙 بازگشت", f"mb:{pk}:{pp or 0}")])
+        lab = await DB.fetchval("SELECT label FROM menu_items WHERE id=$1", parent)
+        where = f"زیرمجموعه «{lab}»"
     else:
         rows.append([B("🔙 پنل ربات", f"b:{pk}")])
-    where = "منوی اصلی" if not parent else "زیرمنو"
-    await show(ctx, f"🧩 منوساز | {where}\nتعداد دکمه‌ها: {len(items)}\nروی هر دکمه بزنید تا ویرایش شود.", rows)
+        where = "منوی اصلی"
+    await show(ctx, f"🧩 منوساز | {where}\nتعداد دکمه‌ها: {len(items)}\n"
+                    "روی هر دکمه بزنید تا ویرایش شود؛ داخل هر دکمه می‌توانید دکمه‌های زیرمجموعه بسازید.", rows)
 
 
 async def check_add_limit(b, parent, kind):
@@ -1376,21 +1999,24 @@ async def check_add_limit(b, parent, kind):
                           b["id"], par)
     if par is None and n >= FREE_MAIN_BUTTONS:
         return f"پلن رایگان: حداکثر {FREE_MAIN_BUTTONS} دکمه در منوی اصلی."
-    if par is not None and n >= FREE_SUB_BUTTONS:
-        return f"پلن رایگان: حداکثر {FREE_SUB_BUTTONS} دکمه در هر زیرمنو."
-    if kind == "s":
-        subs = await DB.fetchval("SELECT count(*) FROM menu_items WHERE bot_pk=$1 AND kind='submenu'", b["id"])
-        if subs >= FREE_SUBMENUS:
-            return f"پلن رایگان: حداکثر {FREE_SUBMENUS} زیرمنو."
+    if par is not None:
+        if n >= FREE_SUB_BUTTONS:
+            return f"پلن رایگان: حداکثر {FREE_SUB_BUTTONS} دکمه در هر زیرمجموعه."
+        if n == 0:
+            subs = await DB.fetchval("SELECT count(DISTINCT parent_id) FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT NULL",
+                                     b["id"])
+            if subs >= FREE_SUBMENUS:
+                return f"پلن رایگان: حداکثر {FREE_SUBMENUS} دکمه می‌توانند زیرمجموعه داشته باشند."
     return None
 
 
-async def add_item(pk, parent, label, kind, response=""):
+async def add_item(pk, parent, label, kind, response="", glass=False, color=""):
     par = parent or None
     pos = await DB.fetchval("SELECT COALESCE(max(pos),0)+1 FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2",
                             pk, par)
-    return await DB.fetchval("INSERT INTO menu_items(bot_pk,parent_id,label,kind,response,pos) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
-                             pk, par, label[:60], kind, response, pos)
+    return await DB.fetchval("INSERT INTO menu_items(bot_pk,parent_id,label,kind,response,pos,glass,color) "
+                             "VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                             pk, par, label[:60], kind, response, pos, bool(glass or kind == "url"), color)
 
 
 async def item_editor(ctx, pk, iid):
@@ -1400,13 +2026,29 @@ async def item_editor(ctx, pk, iid):
     i = await DB.fetchrow("SELECT * FROM menu_items WHERE id=$1 AND bot_pk=$2", iid, pk)
     if not i:
         return await show(ctx, "⚠️ دکمه پیدا نشد.", [[B("🔙", f"mb:{pk}:0")]])
-    kind = {"text": "متنی", "submenu": "زیرمنو"}.get(i["kind"], "ویژگی: " + FEATURES.get(i["kind"][2:], "؟"))
-    txt = f"🔘 {i['label']}\nنوع: {kind}\n"
-    if i["kind"] in ("text", "submenu"):
-        txt += f"\n{'پاسخ' if i['kind'] == 'text' else 'متن سرفصل'}:\n{i['response'] or '—'}"
-    rows = [[B("✏️ برچسب", f"ml:{pk}:{iid}")]]
-    if i["kind"] in ("text", "submenu"):
-        rows[0].append(B("✏️ پاسخ/متن", f"mr:{pk}:{iid}"))
+    n = await DB.fetchval("SELECT count(*) FROM menu_items WHERE parent_id=$1", iid)
+    kind = i["kind"]
+    is_text = kind == "text"
+    kd = "متنی" if is_text else ("لینک" if kind == "url" else "ویژگی: " + FEATURES.get(kind[2:], "؟"))
+    shape = "🪟 شیشه‌ای" if (i["glass"] or kind == "url") else "⌨️ کیبوردی"
+    txt = (f"🔘 {disp(i)}\nنوع: {kd}\nنمایش: {shape}\nرنگ: {COLOR_NAMES.get(i['color'] or '', '⚪ بدون رنگ')}\n"
+           f"دکمه‌های زیرمجموعه: {n}\n")
+    msgs = split_msgs(i["response"]) if is_text else []
+    if is_text:
+        txt += "\n📨 پیام‌ها:\n" + ("\n".join(f"{k}. {m[:70]}" for k, m in enumerate(msgs, 1)) or "— خالی —")
+    if kind == "url":
+        txt += f"\n🔗 {i['response']}"
+    top = [B("✏️ برچسب", f"ml:{pk}:{iid}")]
+    if kind != "url":
+        top.append(B("🪟/⌨️ تغییر نمایش", f"mg:{pk}:{iid}"))
+    rows = [top] + pairs([B(v, f"mc:{pk}:{iid}:{k or 'n'}") for k, v in COLOR_NAMES.items()])
+    if is_text:
+        rows.append([B("➕ افزودن پیام", f"mpa:{pk}:{iid}")])
+        for k in range(len(msgs)):
+            rows.append([B(f"✏️ پیام {k + 1}", f"mpe:{pk}:{iid}:{k}"), B(f"🗑 پیام {k + 1}", f"mpd:{pk}:{iid}:{k}")])
+        rows.append([B(f"➕ دکمه‌های زیرمجموعه ({n})", f"mb:{pk}:{iid}")])
+    if kind == "url":
+        rows.append([B("✏️ ویرایش لینک", f"mr:{pk}:{iid}")])
     rows += [[B("⬆️", f"mu:{pk}:{iid}"), B("⬇️", f"mdn:{pk}:{iid}"), B("🗑 حذف", f"md:{pk}:{iid}")],
              [B("🔙 بازگشت", f"mb:{pk}:{i['parent_id'] or 0}")]]
     await show(ctx, txt, rows)
@@ -1535,20 +2177,28 @@ async def builder_callback(ctx, data):
         return await show(ctx, f"👤 {u['first_name']}\n🆔 {uid}\nپلن: {plan}\nسقف ربات: {bot_limit(u)}\n🤖 ربات‌ها: {n}",
                           [[B("🏠", "home")]])
     if k == "sub":
-        return await show(ctx, "💎 پلن ویژه\n\n• تا ۱۰ ربات فعال\n• دکمه، زیرمنو و متغیر نامحدود\n• پیام همگانی گسترده\n"
+        plans = "\n".join(f"• {name}: {price} تومان" for _, name, price in PRICES)
+        return await show(ctx, "💎 پلن ویژه\n\n• تا ۱۰ ربات فعال\n• دکمه، زیرمجموعه و متغیر نامحدود\n• اطلاع‌رسانی گسترده\n"
                                "• بازی‌های بیشتر، اقتصاد/رفرال/تیکت پیشرفته\n• گزارش‌گیری کامل و تنظیمات پیشرفته\n\n"
-                               f"🛒 برای خرید به @{SALES_CONTACT} پیام دهید. پس از تأیید مدیر، اشتراک فعال می‌شود.",
-                          [[U("💬 ارتباط با فروش", f"https://ble.ir/{SALES_CONTACT}")],
-                           [B("✅ درخواست خرید ثبت کن", "subreq")], [B("🏠", "home")]])
+                               f"💰 تعرفه:\n{plans}\n\n"
+                               f"🛒 پس از پرداخت به @{SALES_CONTACT} پیام دهید؛ اشتراک پس از تأیید مدیر فعال می‌شود.",
+                          [[U("💬 ارتباط با فروش", f"https://ble.ir/{SALES_CONTACT}")]] +
+                          [[B(f"✅ درخواست {name} ({price})", f"subreq:{days}")] for days, name, price in PRICES] +
+                          [[B("🏠", "home")]])
     if k == "subreq":
+        days = int(p[1]) if len(p) > 1 and p[1].isdigit() and int(p[1]) in (30, 90, 365) else 30
         pend = await DB.fetchval("SELECT id FROM purchase_requests WHERE user_id=$1 AND status='pending'", uid)
         if pend:
             return await show(ctx, "درخواست قبلی شما در انتظار تأیید است.", [[B("🏠", "home")]])
-        rid = await DB.fetchval("INSERT INTO purchase_requests(user_id) VALUES($1) RETURNING id", uid)
-        await API.safe_send(BUILDER_TOKEN, ADMIN_ID, f"🛒 درخواست خرید #{rid}\nکاربر: {ctx.user['first_name']} ({uid}) @{ctx.user['username']}",
-                            [[B("✅ ۳۰ روز", f"adpa:{rid}:30"), B("✅ ۹۰ روز", f"adpa:{rid}:90"), B("✅ ۳۶۵ روز", f"adpa:{rid}:365")],
-                             [B("❌ رد", f"adpr:{rid}")]])
-        return await show(ctx, f"✅ درخواست #{rid} ثبت شد. پس از پرداخت و تأیید مدیر فعال می‌شود.", [[B("🏠", "home")]])
+        rid = await DB.fetchval("INSERT INTO purchase_requests(user_id,days) VALUES($1,$2) RETURNING id", uid, days)
+        plan = next((f"{n} ({pr} تومان)" for d, n, pr in PRICES if d == days), str(days))
+        await API.safe_send(BUILDER_TOKEN, ADMIN_ID, f"🛒 درخواست خرید #{rid}\nپلن: {plan}\n"
+                                                     f"کاربر: {ctx.user['first_name']} ({uid}) @{ctx.user['username']}",
+                            [[B(f"✅ تأیید {days} روز", f"adpa:{rid}:{days}")], [B("❌ رد", f"adpr:{rid}")]])
+        return await show(ctx, f"✅ درخواست #{rid} ({plan}) ثبت شد. پس از پرداخت و تأیید مدیر فعال می‌شود.",
+                          [[B("🏠", "home")]])
+    if k == "others":
+        return await show(ctx, OTHER_BOTS, [[B("🏠", "home")]])
     if k == "sup":
         return await show(ctx, "🎫 پشتیبانی باتینو", [[B("➕ تیکت جدید", "tn"), B("📋 تیکت‌های من", "tl")], [B("🏠", "home")]])
     if k in ("tn", "ts", "tl", "tv", "ta", "tc", "to", "tdone"):
@@ -1560,7 +2210,7 @@ async def builder_callback(ctx, data):
                               [[B("💎 اشتراک", "sub")], [B("🏠", "home")]])
         return await ask(ctx, "add_token", {}, "🔑 توکن ربات بله خود را بفرستید (از @botfather). توکن رمزنگاری و ذخیره می‌شود.")
     if k == "addok":
-        st, d = await get_state(0, uid)
+        st, d = await get_state(ctx.ss, uid)
         if st != "add_confirm":
             return await home(ctx)
         n = await DB.fetchval("SELECT count(*) FROM bots WHERE owner_id=$1", uid)
@@ -1571,7 +2221,7 @@ async def builder_callback(ctx, data):
                                    uid, d["tok"], d["bot_id"], d["name"], d["username"])
         except asyncpg.UniqueViolationError:
             return await home(ctx, "⚠️ این ربات قبلاً ثبت شده است.")
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await show(ctx, "✅ ربات اضافه شد (خاموش). منو را بسازید یا قالب بگذارید، پیش‌نمایش را ببینید و سپس روشن کنید.",
                           [[B("🤖 پنل ربات", f"b:{pk}")]])
     if k == "rp":
@@ -1626,17 +2276,60 @@ async def builder_callback(ctx, data):
         await delete_bot_data(pk)
         return await home(ctx, "🗑 ربات حذف شد.")
     if k == "be":
-        return await show(ctx, f"✏️ ویرایش\n\nمتن شروع:\n{b['start_text']}\n\n🎁 جایزه روزانه: {b['daily_reward']}\n🔗 پاداش دعوت: {b['referral_reward']}",
-                          [[B("✏️ متن شروع", f"bes:{pk}")], [B("🎁 جایزه روزانه 💎", f"ber:{pk}:d"), B("🔗 پاداش دعوت 💎", f"ber:{pk}:r")],
-                           [B("🔑 تغییر توکن", f"bet:{pk}")], [B("🔙", f"b:{pk}")]])
+        b = await DB.fetchrow("SELECT * FROM bots WHERE id=$1", pk)
+        subs = len(await get_subjects(pk))
+        txt = (f"⚙️ تنظیمات @{b['username']}\n\n✏️ متن شروع:\n{b['start_text'][:300]}\n\n"
+               f"🎁 جایزه روزانه: {b['daily_reward']}\n🔗 پاداش دعوت: {b['referral_reward']}\n"
+               f"🛡 ضداسپم: {'روشن' if b['antispam'] else 'خاموش'}\n"
+               f"📢 عضویت اجباری: {'روشن' if b['force_join'] else 'خاموش'} | کانال: {b['force_channel'] or '—'}\n"
+               f"🎫 بخش‌های تیکت: {subs}")
+        rows = [[B("✏️ متن شروع", f"bes:{pk}")],
+                [B("🎁 جایزه روزانه 💎", f"ber:{pk}:d"), B("🔗 پاداش دعوت 💎", f"ber:{pk}:r")],
+                [B(f"🛡 ضداسپم: {'خاموش کن' if b['antispam'] else 'روشن کن'}", f"bas:{pk}")],
+                [B(f"📢 عضویت اجباری: {'خاموش کن' if b['force_join'] else 'روشن کن'}", f"bfj:{pk}")],
+                [B("📡 کانال عضویت", f"bfc:{pk}"), B("📝 متن عضویت", f"bft:{pk}")],
+                [B("🎫 بخش‌های تیکت", f"tsb:{pk}")]]
+        if not ctx.panel:
+            rows.append([B("🔑 تغییر توکن", f"bet:{pk}")])
+        rows.append([B("🔙", f"b:{pk}")])
+        return await show(ctx, txt, rows)
     if k == "bes":
-        return await ask(ctx, "bes", {"pk": pk}, "✏️ متن شروع جدید را بفرستید (متغیرها مجازند):", f"b:{pk}")
+        return await ask(ctx, "bes", {"pk": pk}, "✏️ متن شروع جدید را بفرستید (متغیرها مجازند):", f"be:{pk}")
     if k == "ber":
         if not prem:
             return await show(ctx, "💎 تنظیم پاداش‌ها (تنظیمات پیشرفته) فقط در پلن ویژه است.", [[B("🔙", f"be:{pk}")]])
         return await ask(ctx, "ber", {"pk": pk, "w": p[2]}, "عدد جدید پاداش را بفرستید (۰ تا ۱۰۰۰۰):", f"be:{pk}")
     if k == "bet":
+        if ctx.panel:
+            return
         return await ask(ctx, "bet", {"pk": pk}, "🔑 توکن جدید همین ربات را بفرستید:", f"be:{pk}")
+    if k == "bas":
+        await DB.execute("UPDATE bots SET antispam=NOT antispam WHERE id=$1", pk)
+        return await builder_callback(ctx, f"be:{pk}")
+    if k == "bfj":
+        cur = await DB.fetchrow("SELECT force_join,force_channel FROM bots WHERE id=$1", pk)
+        if not cur["force_join"] and not cur["force_channel"]:
+            return await ask(ctx, "bfc", {"pk": pk}, "📡 آیدی کانال را بفرستید (مثلاً @mychannel). ربات باید ادمین کانال باشد:", f"be:{pk}")
+        await DB.execute("UPDATE bots SET force_join=NOT force_join WHERE id=$1", pk)
+        return await builder_callback(ctx, f"be:{pk}")
+    if k == "bfc":
+        return await ask(ctx, "bfc", {"pk": pk}, "📡 آیدی کانال را بفرستید (مثلاً @mychannel). ربات باید ادمین کانال باشد:", f"be:{pk}")
+    if k == "bft":
+        return await ask(ctx, "bft", {"pk": pk}, "📝 متن پیام عضویت اجباری را بفرستید:", f"be:{pk}")
+    if k == "tsb":
+        subs = await get_subjects(pk)
+        return await show(ctx, "🎫 بخش‌های تیکت (کاربر هنگام ثبت تیکت یکی را انتخاب می‌کند):\n" + "\n".join("• " + x for x in subs),
+                          [[B(f"🗑 {x[:30]}", f"tsd:{pk}:{n}")] for n, x in enumerate(subs)] +
+                          [[B("➕ افزودن بخش", f"tsa:{pk}")], [B("🔙", f"be:{pk}")]])
+    if k == "tsa":
+        return await ask(ctx, "tsa", {"pk": pk}, "نام بخش جدید تیکت را بفرستید (هر چه خواستید):", f"tsb:{pk}")
+    if k == "tsd":
+        subs = await get_subjects(pk)
+        idx = int(p[2])
+        if len(subs) > 1 and 0 <= idx < len(subs):
+            subs.pop(idx)
+            await DB.execute("UPDATE bots SET ticket_subjects=$2 WHERE id=$1", pk, "\n".join(subs))
+        return await builder_callback(ctx, f"tsb:{pk}")
     if k == "mb":
         return await menu_builder(ctx, pk, int(p[2]))
     if k == "ma":
@@ -1656,9 +2349,9 @@ async def builder_callback(ctx, data):
             return await show(ctx, "⚠️ " + lim, [[B("💎 اشتراک", "sub")], [B("🔙", f"mb:{pk}:{parent}")]])
         await add_item(pk, parent, FEATURES[p[3]], "f:" + p[3])
         return await menu_builder(ctx, pk, parent)
-    if k in ("mi", "ml", "mr", "mu", "mdn", "md", "mdy"):
+    if k in ("mi", "ml", "mr", "mu", "mdn", "md", "mdy", "mg", "mc", "mpa", "mpe", "mpd"):
         iid = int(p[2])
-        item = await DB.fetchrow("SELECT parent_id FROM menu_items WHERE id=$1 AND bot_pk=$2", iid, pk)
+        item = await DB.fetchrow("SELECT * FROM menu_items WHERE id=$1 AND bot_pk=$2", iid, pk)
         if not item:
             return await menu_builder(ctx, pk, 0)
         if k == "mi":
@@ -1666,7 +2359,27 @@ async def builder_callback(ctx, data):
         if k == "ml":
             return await ask(ctx, "ml", {"pk": pk, "id": iid}, "🏷 برچسب جدید:", f"mi:{pk}:{iid}")
         if k == "mr":
-            return await ask(ctx, "mr", {"pk": pk, "id": iid}, "✏️ متن جدید:", f"mi:{pk}:{iid}")
+            return await ask(ctx, "mr", {"pk": pk, "id": iid}, "🔗 لینک جدید:", f"mi:{pk}:{iid}")
+        if k == "mg":
+            if item["kind"] != "url":
+                await DB.execute("UPDATE menu_items SET glass=NOT COALESCE(glass,FALSE) WHERE id=$1", iid)
+            return await item_editor(ctx, pk, iid)
+        if k == "mc":
+            await DB.execute("UPDATE menu_items SET color=$2 WHERE id=$1", iid, "" if p[3] == "n" else p[3])
+            return await item_editor(ctx, pk, iid)
+        if k == "mpa":
+            if len(split_msgs(item["response"])) >= 10:
+                return await show(ctx, "⚠️ حداکثر ۱۰ پیام برای هر دکمه.", [[B("🔙", f"mi:{pk}:{iid}")]])
+            return await ask(ctx, "mp_add", {"pk": pk, "id": iid}, "✍️ متن پیام جدید را بفرستید:", f"mi:{pk}:{iid}")
+        if k == "mpe":
+            return await ask(ctx, "mp_edit", {"pk": pk, "id": iid, "k": int(p[3])}, "✏️ متن جدید این پیام را بفرستید:", f"mi:{pk}:{iid}")
+        if k == "mpd":
+            ms = split_msgs(item["response"])
+            idx = int(p[3])
+            if 0 <= idx < len(ms):
+                ms.pop(idx)
+            await DB.execute("UPDATE menu_items SET response=$2 WHERE id=$1", iid, MSG_SEP.join(ms))
+            return await item_editor(ctx, pk, iid)
         if k in ("mu", "mdn"):
             await move_item(pk, iid, -1 if k == "mu" else 1)
             return await menu_builder(ctx, pk, item["parent_id"] or 0)
@@ -1705,7 +2418,7 @@ async def builder_callback(ctx, data):
         return await bot_stats(ctx, pk)
     if k == "bc":
         lim = PREMIUM_BROADCAST if prem else FREE_BROADCAST
-        return await ask(ctx, "bc_text", {"scope": pk}, f"📢 متن پیام همگانی را بفرستید.\nسقف هر نوبت: {lim} کاربر", f"b:{pk}")
+        return await ask(ctx, "bc_text", {"scope": pk}, f"📢 اطلاع‌رسانی: پیامی را که می‌خواهید برای همه کاربران ربات ارسال شود بفرستید.\nسقف هر نوبت: {lim} کاربر", f"b:{pk}")
     if k == "co":
         return await ask(ctx, "co_in", {"pk": pk}, "💰 «شناسه‌عددی‌کاربر مقدار» را بفرستید (مقدار منفی = کسر).\nمثال: 123456 50", f"b:{pk}")
 
@@ -1729,7 +2442,7 @@ async def builder_state_input(ctx, st, data, text):
             return await ctx.send("❌ پاسخ ناقص از بله. دوباره تلاش کنید.")
         if await DB.fetchval("SELECT 1 FROM bots WHERE bot_id=$1", me["id"]):
             return await home(ctx, "⚠️ این ربات قبلاً در باتینو ثبت شده است.")
-        await set_state(0, uid, "add_confirm", {"tok": enc(tok), "bot_id": me["id"], "name": me.get("first_name") or me["username"],
+        await set_state(ctx.ss, uid, "add_confirm", {"tok": enc(tok), "bot_id": me["id"], "name": me.get("first_name") or me["username"],
                                                 "username": me["username"]})
         return await ctx.send(f"✅ توکن معتبر است.\n\n🤖 نام: {me.get('first_name')}\n🔗 @{me['username']}\n🆔 {me['id']}\n\nاضافه شود؟",
                               [[B("✅ تأیید و افزودن", "addok"), B("❌ لغو", "home")]])
@@ -1737,7 +2450,7 @@ async def builder_state_input(ctx, st, data, text):
         if not await staff_ok(ctx, data["pk"]):
             return
         r = await DB.fetchval("SELECT token_enc FROM bots WHERE id=$1", data["pk"])
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         if r and await API.safe_send(dec(r), data["uid"], "📩 پیام مدیر:\n\n" + text[:3000]):
             return await ctx.send("✅ ارسال شد.")
         return await ctx.send("❌ ارسال نشد.")
@@ -1748,7 +2461,7 @@ async def builder_state_input(ctx, st, data, text):
         await DB.execute("INSERT INTO ticket_messages(ticket_id,sender,text) VALUES($1,'admin',$2)", t["id"], text[:3000])
         await DB.execute("UPDATE tickets SET status='answered',updated_at=now() WHERE id=$1", t["id"])
         await deliver(t["bot_pk"], t["user_id"], f"📩 پاسخ به تیکت #{t['id']}:\n\n{text[:3000]}")
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send(f"✅ پاسخ تیکت #{t['id']} ارسال شد.", [[B("🎫 مشاهده", f"sv:{t['id']}")]])
     if st.startswith("ad_"):
         if not ctx.admin:
@@ -1764,14 +2477,14 @@ async def builder_state_input(ctx, st, data, text):
         return await home(ctx)
     if st == "bes" and b:
         await DB.execute("UPDATE bots SET start_text=$2 WHERE id=$1", pk, text[:3000])
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙 پنل ربات", f"b:{pk}")]])
     if st == "ber" and b:
         if not text.translate(_DIG).isdigit() or int(text.translate(_DIG)) > 10000:
             return await ctx.send("❌ عدد بین ۰ تا ۱۰۰۰۰ بفرستید.")
         col = "daily_reward" if data["w"] == "d" else "referral_reward"
         await DB.execute(f"UPDATE bots SET {col}=$2 WHERE id=$1", pk, int(text.translate(_DIG)))
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"be:{pk}")]])
     if st == "bet" and b:
         tok = text.strip()
@@ -1784,7 +2497,7 @@ async def builder_state_input(ctx, st, data, text):
         if me.get("id") != b["bot_id"]:
             return await ctx.send("❌ این توکن متعلق به ربات دیگری است.")
         await DB.execute("UPDATE bots SET token_enc=$2 WHERE id=$1", pk, enc(tok))
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         if b["active"]:
             await stop_poller(pk)
             await start_poller(pk)
@@ -1793,31 +2506,83 @@ async def builder_state_input(ctx, st, data, text):
         label = text.strip()[:60]
         if not label:
             return await ctx.send("❌ برچسب خالی است.")
-        if data["kind"] == "s":
-            await add_item(pk, data["parent"], label, "submenu", "")
-            await clear_state(0, uid)
-            return await ctx.send("✅ زیرمنو ساخته شد. حالا داخل آن دکمه اضافه کنید.", [[B("🧩 منوساز", f"mb:{pk}:{data['parent']}")]])
-        await set_state(0, uid, "ma_resp", {**data, "label": label})
-        return await ctx.send("✍️ متن پاسخ این دکمه را بفرستید (متغیرها مجازند):")
+        if data["kind"] == "u":
+            await set_state(ctx.ss, uid, "ma_url", {**data, "label": label})
+            return await ctx.send("🔗 آدرس لینک را بفرستید (مثلاً https://ble.ir/...):")
+        await set_state(ctx.ss, uid, "ma_resp", {**data, "label": label})
+        return await ctx.send("✍️ متن پاسخ این دکمه را بفرستید (پیام‌های بیشتر را بعداً از ویرایش دکمه اضافه کنید؛ متغیرها مجازند):")
     if st == "ma_resp" and b:
         await add_item(pk, data["parent"], data["label"], "text", text[:3500])
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ دکمه ساخته شد.", [[B("🧩 منوساز", f"mb:{pk}:{data['parent']}")]])
-    if st in ("ml", "mr") and b:
-        col = "label" if st == "ml" else "response"
-        await DB.execute(f"UPDATE menu_items SET {col}=$3 WHERE id=$1 AND bot_pk=$2", data["id"], pk, text[:60] if st == "ml" else text[:3500])
-        await clear_state(0, uid)
+    if st == "ma_url" and b:
+        url = text.strip()
+        if not re.match(r"^https?://", url):
+            url = "https://" + url
+        if len(url) < 10 or " " in url:
+            return await ctx.send("❌ لینک نامعتبر است.")
+        await add_item(pk, data["parent"], data["label"], "url", url, glass=True)
+        await clear_state(ctx.ss, uid)
+        return await ctx.send("✅ دکمه لینک (شیشه‌ای) ساخته شد.", [[B("🧩 منوساز", f"mb:{pk}:{data['parent']}")]])
+    if st in ("mp_add", "mp_edit") and b:
+        item = await DB.fetchrow("SELECT response FROM menu_items WHERE id=$1 AND bot_pk=$2", data["id"], pk)
+        if not item:
+            return await home(ctx)
+        ms = split_msgs(item["response"])
+        if st == "mp_add":
+            ms.append(text[:3500])
+        elif 0 <= data["k"] < len(ms):
+            ms[data["k"]] = text[:3500]
+        await DB.execute("UPDATE menu_items SET response=$2 WHERE id=$1", data["id"], MSG_SEP.join(ms))
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"mi:{pk}:{data['id']}")]])
+    if st == "ml" and b:
+        await DB.execute("UPDATE menu_items SET label=$3 WHERE id=$1 AND bot_pk=$2", data["id"], pk, text.strip()[:60])
+        await clear_state(ctx.ss, uid)
+        return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"mi:{pk}:{data['id']}")]])
+    if st == "mr" and b:
+        url = text.strip()
+        if not re.match(r"^https?://", url):
+            url = "https://" + url
+        await DB.execute("UPDATE menu_items SET response=$3 WHERE id=$1 AND bot_pk=$2", data["id"], pk, url[:500])
+        await clear_state(ctx.ss, uid)
+        return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"mi:{pk}:{data['id']}")]])
+    if st == "bfc" and b:
+        ch = norm_channel(text)
+        if not ch:
+            return await ctx.send("❌ آیدی نامعتبر است. مثال: @mychannel")
+        warn = ""
+        try:
+            await API.call(dec(b["token_enc"]), "getChatMember", {"chat_id": ch, "user_id": b["bot_id"]}, retries=1)
+        except BaleError:
+            warn = "\n⚠️ ادمین‌بودن ربات در کانال تأیید نشد؛ ربات را ادمین کانال کنید وگرنه عضویت اجباری اعمال نمی‌شود."
+        await DB.execute("UPDATE bots SET force_channel=$2 WHERE id=$1", pk, ch)
+        await clear_state(ctx.ss, uid)
+        return await ctx.send(f"✅ کانال ذخیره شد: {ch}{warn}", [[B("🔙 تنظیمات", f"be:{pk}")]])
+    if st == "bft" and b:
+        await DB.execute("UPDATE bots SET force_text=$2 WHERE id=$1", pk, text[:1000])
+        await clear_state(ctx.ss, uid)
+        return await ctx.send("✅ متن عضویت اجباری ذخیره شد.", [[B("🔙 تنظیمات", f"be:{pk}")]])
+    if st == "tsa" and b:
+        subs = await get_subjects(pk)
+        name = text.strip()[:30]
+        if not name or name in subs:
+            return await ctx.send("❌ نام خالی یا تکراری است.")
+        if len(subs) >= 20:
+            return await ctx.send("❌ حداکثر ۲۰ بخش.")
+        await DB.execute("UPDATE bots SET ticket_subjects=$2 WHERE id=$1", pk, "\n".join(subs + [name]))
+        await clear_state(ctx.ss, uid)
+        return await ctx.send("✅ بخش اضافه شد.", [[B("🔙", f"tsb:{pk}")]])
     if st == "cm_name" and b:
         name = text.strip().lstrip("/").lower()
         if not re.fullmatch(r"[a-z0-9_]{1,32}", name) or name in ("start", "cancel", "menu"):
             return await ctx.send("❌ نام نامعتبر یا رزروشده است. فقط a-z, 0-9, _")
-        await set_state(0, uid, "cm_resp", {"pk": pk, "name": name})
+        await set_state(ctx.ss, uid, "cm_resp", {"pk": pk, "name": name})
         return await ctx.send(f"✍️ پاسخ دستور /{name} را بفرستید:")
     if st == "cm_resp" and b:
         await DB.execute("""INSERT INTO bot_commands(bot_pk,command,response) VALUES($1,$2,$3)
             ON CONFLICT(bot_pk,command) DO UPDATE SET response=EXCLUDED.response""", pk, data["name"], text[:3500])
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ دستور ذخیره شد.", [[B("🔙", f"cm:{pk}")]])
     if st == "vr_name" and b:
         name = text.strip()
@@ -1826,14 +2591,14 @@ async def builder_state_input(ctx, st, data, text):
         exists = await DB.fetchval("SELECT 1 FROM bot_variables WHERE bot_pk=$1 AND name=$2", pk, name)
         n = await DB.fetchval("SELECT count(*) FROM bot_variables WHERE bot_pk=$1", pk)
         if not exists and n >= FREE_VARIABLES and not is_premium(await owner_row(b)):
-            await clear_state(0, uid)
+            await clear_state(ctx.ss, uid)
             return await ctx.send(f"⚠️ پلن رایگان: حداکثر {FREE_VARIABLES} متغیر.", [[B("💎 اشتراک", "sub")]])
-        await set_state(0, uid, "vr_val", {"pk": pk, "name": name})
+        await set_state(ctx.ss, uid, "vr_val", {"pk": pk, "name": name})
         return await ctx.send(f"مقدار {{{name}}} را بفرستید:")
     if st == "vr_val" and b:
         await DB.execute("""INSERT INTO bot_variables(bot_pk,name,value) VALUES($1,$2,$3)
             ON CONFLICT(bot_pk,name) DO UPDATE SET value=EXCLUDED.value""", pk, data["name"], text[:500])
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"vr:{pk}")]])
     if st == "co_in" and b:
         parts = text.translate(_DIG).split()
@@ -1842,7 +2607,7 @@ async def builder_state_input(ctx, st, data, text):
         except (ValueError, IndexError):
             return await ctx.send("❌ قالب: 123456 50")
         bal = await adjust_coins(pk, target, amt, "owner_adjust", ctx.uid)
-        await clear_state(0, uid)
+        await clear_state(ctx.ss, uid)
         return await ctx.send("❌ کاربر در این ربات نیست." if bal is None else f"✅ موجودی جدید: {bal}", [[B("🔙", f"b:{pk}")]])
     if st == "bc_text":
         scope = data["scope"]
@@ -1854,7 +2619,7 @@ async def builder_state_input(ctx, st, data, text):
         limit = 1_000_000 if scope <= 0 else (PREMIUM_BROADCAST if prem else FREE_BROADCAST)
         th = hashlib.sha256(text.encode()).hexdigest()
         n = len(await bc_targets(scope, th, limit))
-        await set_state(0, uid, "bc_confirm", {"scope": scope, "text": text[:3500], "limit": limit})
+        await set_state(ctx.ss, uid, "bc_confirm", {"scope": scope, "text": text[:3500], "limit": limit})
         return await ctx.send(f"📢 پیش‌نمایش:\n\n{text[:1500]}\n\n👥 گیرندگان این نوبت: {n} (سقف {limit})\nارسال شود؟",
                               [[B("✅ ارسال", "adbcgo"), B("❌ لغو", "home")]])
     await home(ctx)
@@ -1888,7 +2653,7 @@ async def bc_targets(scope, th, limit):
 
 
 async def confirm_broadcast(ctx):
-    st, d = await get_state(0, ctx.uid)
+    st, d = await get_state(ctx.ss, ctx.uid)
     if st != "bc_confirm":
         return await home(ctx)
     scope = d["scope"]
@@ -1900,7 +2665,7 @@ async def confirm_broadcast(ctx):
     bid = await DB.fetchval("INSERT INTO broadcasts(scope,owner_id,text,text_hash) VALUES($1,$2,$3,$4) RETURNING id",
                             scope, ctx.uid, d["text"], th)
     BC_TASKS[bid] = asyncio.create_task(run_broadcast(bid, d["limit"]))
-    await clear_state(0, ctx.uid)
+    await clear_state(ctx.ss, ctx.uid)
     await show(ctx, f"📢 ارسال #{bid} شروع شد؛ گزارش پایان برایتان فرستاده می‌شود.", [[B("⛔ لغو ارسال", f"bcx:{bid}")]])
 
 
@@ -1914,6 +2679,11 @@ async def run_broadcast(bid, limit):
     sent = failed = 0
     try:
         bc = await DB.fetchrow("SELECT * FROM broadcasts WHERE id=$1", bid)
+        report_token = BUILDER_TOKEN
+        if bc["scope"] > 0:
+            rt = await DB.fetchval("SELECT token_enc FROM bots WHERE id=$1", bc["scope"])
+            if rt:
+                report_token = dec(rt)
         targets = await bc_targets(bc["scope"], bc["text_hash"], limit)
         await DB.execute("UPDATE broadcasts SET total=$2 WHERE id=$1", bid, len(targets))
         for i, (pk, tok, uid) in enumerate(targets):
@@ -1935,7 +2705,7 @@ async def run_broadcast(bid, limit):
         st = await DB.fetchval("SELECT status FROM broadcasts WHERE id=$1", bid)
         await DB.execute("UPDATE broadcasts SET sent=$2,failed=$3,status=CASE WHEN status='running' THEN 'done' ELSE status END WHERE id=$1",
                          bid, sent, failed)
-        await API.safe_send(BUILDER_TOKEN, bc["owner_id"],
+        await API.safe_send(report_token, bc["owner_id"],
                             f"📢 ارسال #{bid} {'لغو شد' if st == 'cancelled' else 'تمام شد'}\n✅ موفق: {sent}\n❌ ناموفق: {failed}")
     except Exception:
         await log_error(f"broadcast:{bid}", traceback.format_exc())
@@ -2115,10 +2885,11 @@ async def admin_callback(ctx, k, p):
         return await show(ctx, f"🤖 همه ربات‌ها ({total})", [[B(f"{'🟢' if r['active'] else '🔴'} @{r['username']} · {r['owner_id']}", f"b:{r['id']}")] for r in rows]
                           + ([nav] if nav else []) + [[B("🔙", "ad")]])
     if k == "adp":
-        rows = await DB.fetch("SELECT id,user_id FROM purchase_requests WHERE status='pending' ORDER BY id")
+        rows = await DB.fetch("SELECT id,user_id,days FROM purchase_requests WHERE status='pending' ORDER BY id")
         return await show(ctx, f"🛒 درخواست‌های خرید ({len(rows)})\nبرای مدت دلخواه از /grant استفاده کنید.",
-                          [[B(f"#{r['id']} · {r['user_id']}", f"adun:{r['user_id']}"), B("✅۳۰", f"adpa:{r['id']}:30"),
-                            B("❌", f"adpr:{r['id']}")] for r in rows] + [[B("🔙", "ad")]])
+                          [[B(f"#{r['id']} · {r['user_id']}", f"adun:{r['user_id']}"),
+                            B(f"✅{r['days']}", f"adpa:{r['id']}:{r['days']}"), B("❌", f"adpr:{r['id']}")] for r in rows]
+                          + [[B("🔙", "ad")]])
     if k == "adpa":
         r = await DB.fetchrow("UPDATE purchase_requests SET status='approved' WHERE id=$1 AND status='pending' RETURNING user_id", int(p[1]))
         if not r:
@@ -2162,7 +2933,7 @@ async def admin_callback(ctx, k, p):
 
 async def admin_state_input(ctx, st, data, text):
     if st == "ad_msg":
-        await clear_state(0, ctx.uid)
+        await clear_state(ctx.ss, ctx.uid)
         ok = await API.safe_send(BUILDER_TOKEN, data["uid"], "📩 پیام از مدیریت باتینو:\n\n" + text[:3000])
         return await ctx.send("✅ ارسال شد." if ok else "❌ ارسال نشد.", [[B("🛠", "ad")]])
     if st == "ad_coins":
@@ -2176,7 +2947,7 @@ async def admin_state_input(ctx, st, data, text):
                 raise ValueError
         except ValueError:
             return await ctx.send("❌ قالب نادرست.")
-        await clear_state(0, ctx.uid)
+        await clear_state(ctx.ss, ctx.uid)
         return await ctx.send("❌ پیدا نشد." if r is None else f"✅ موجودی جدید: {r}", [[B("🛠", "ad")]])
     if st == "ad_restore_file":
         if not ctx.document:
@@ -2186,7 +2957,7 @@ async def admin_state_input(ctx, st, data, text):
             url = f"{API_BASE}/file/bot{BUILDER_TOKEN}/{fi['file_path']}"
             async with API.session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as r:
                 payload = json.loads(await r.read())
-            await clear_state(0, ctx.uid)
+            await clear_state(ctx.ss, ctx.uid)
             await ctx.send("♻️ در حال بازیابی...")
             await do_restore(payload)
             return await ctx.send("✅ بازیابی انجام شد.")
