@@ -2229,14 +2229,21 @@ async def web_health(request):
 async def main():
     global DB, LOCKCONN, FERNET
     if not BUILDER_TOKEN or not DATABASE_URL:
-        print("BUILDER_BOT_TOKEN و DATABASE_URL باید تنظیم شوند.", file=sys.stderr)
+        print("BUILDER_BOT_TOKEN و DATABASE_URL باید تنظیم شوند.", file=sys.stderr, flush=True)
         sys.exit(1)
     FERNET = _make_fernet()
     API.session = aiohttp.ClientSession()
     dsn = DATABASE_URL.replace("postgres://", "postgresql://", 1)
     ssl = "require" if os.getenv("DB_SSL", "0") == "1" else None
-    DB = await asyncpg.create_pool(dsn, min_size=1, max_size=int(os.getenv("DB_POOL_MAX", "10")), init=_init_conn, ssl=ssl)
-    LOCKCONN = await asyncpg.connect(dsn, ssl=ssl)
+    # اسکیمای اختصاصی: اگر دیتابیس با پروژه دیگری مشترک است، جدول‌ها قاطی نمی‌شوند
+    schema = re.sub(r"[^A-Za-z0-9_]", "", os.getenv("DB_SCHEMA", "botino")) or "botino"
+    tmp = await asyncpg.connect(dsn, ssl=ssl)
+    await tmp.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+    await tmp.close()
+    ss = {"search_path": schema}
+    DB = await asyncpg.create_pool(dsn, min_size=1, max_size=int(os.getenv("DB_POOL_MAX", "10")), init=_init_conn,
+                                   ssl=ssl, server_settings=ss)
+    LOCKCONN = await asyncpg.connect(dsn, ssl=ssl, server_settings=ss)
     async with DB.acquire() as c:
         await c.execute(SCHEMA)
     app = web.Application()
@@ -2267,4 +2274,14 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    print("Botino starting | BUILDER_BOT_TOKEN:", "set" if BUILDER_TOKEN else "MISSING",
+          "| DATABASE_URL:", "set" if DATABASE_URL else "MISSING",
+          "| ENCRYPTION_KEY:", "set" if os.getenv("ENCRYPTION_KEY") else "MISSING", flush=True)
+    try:
+        asyncio.run(main())
+    except SystemExit:
+        raise
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        sys.exit(1)
