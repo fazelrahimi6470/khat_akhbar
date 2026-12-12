@@ -204,8 +204,65 @@ class BaleAPI:
 API = BaleAPI()
 
 # ───────────────────────── دیتابیس ─────────────────────────
-DB: asyncpg.Pool = None
-LOCKCONN: asyncpg.Connection = None
+DB = None
+LOCKCONN = None
+TABLE_PREFIX = re.sub(r"[^A-Za-z0-9_]", "", os.getenv("DB_PREFIX", "botino_")) or "botino_"
+_ALL_TABLES = ["users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables", "child_users",
+               "transactions", "tickets", "ticket_messages", "notes", "user_state", "broadcasts", "broadcast_log",
+               "daily_stats", "error_log", "backups"]
+_TBL_RE = re.compile(r"\b(" + "|".join(_ALL_TABLES) + r")\b")
+
+
+def sq(sql):
+    """نام جدول‌ها را با پیشوند اختصاصی باتینو جایگزین می‌کند تا با جدول‌های پروژه‌های دیگر در همان دیتابیس قاطی نشود."""
+    return _TBL_RE.sub(lambda m: TABLE_PREFIX + m.group(1), sql)
+
+
+class _Conn:
+    def __init__(self, c):
+        self.c = c
+
+    async def fetch(self, q, *a):
+        return await self.c.fetch(sq(q), *a)
+
+    async def fetchrow(self, q, *a):
+        return await self.c.fetchrow(sq(q), *a)
+
+    async def fetchval(self, q, *a):
+        return await self.c.fetchval(sq(q), *a)
+
+    async def execute(self, q, *a):
+        return await self.c.execute(sq(q), *a)
+
+    async def executemany(self, q, args):
+        return await self.c.executemany(sq(q), args)
+
+    def transaction(self):
+        return self.c.transaction()
+
+
+class _Acquire:
+    def __init__(self, pool):
+        self.pool, self.raw = pool, None
+
+    async def __aenter__(self):
+        self.raw = await self.pool.acquire()
+        return _Conn(self.raw)
+
+    async def __aexit__(self, *exc):
+        await self.pool.release(self.raw)
+
+
+class _Pool(_Conn):
+    def __init__(self, pool):
+        self.c = pool
+        self.pool = pool
+
+    def acquire(self):
+        return _Acquire(self.pool)
+
+    async def close(self):
+        await self.pool.close()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
@@ -2235,15 +2292,10 @@ async def main():
     API.session = aiohttp.ClientSession()
     dsn = DATABASE_URL.replace("postgres://", "postgresql://", 1)
     ssl = "require" if os.getenv("DB_SSL", "0") == "1" else None
-    # اسکیمای اختصاصی: اگر دیتابیس با پروژه دیگری مشترک است، جدول‌ها قاطی نمی‌شوند
-    schema = re.sub(r"[^A-Za-z0-9_]", "", os.getenv("DB_SCHEMA", "botino")) or "botino"
-    tmp = await asyncpg.connect(dsn, ssl=ssl)
-    await tmp.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-    await tmp.close()
-    ss = {"search_path": schema}
-    DB = await asyncpg.create_pool(dsn, min_size=1, max_size=int(os.getenv("DB_POOL_MAX", "10")), init=_init_conn,
-                                   ssl=ssl, server_settings=ss)
-    LOCKCONN = await asyncpg.connect(dsn, ssl=ssl, server_settings=ss)
+    DB = _Pool(await asyncpg.create_pool(dsn, min_size=1, max_size=int(os.getenv("DB_POOL_MAX", "10")),
+                                         init=_init_conn, ssl=ssl))
+    LOCKCONN = await asyncpg.connect(dsn, ssl=ssl)
+    log.info("table prefix: %s", TABLE_PREFIX)
     async with DB.acquire() as c:
         await c.execute(SCHEMA)
     app = web.Application()
