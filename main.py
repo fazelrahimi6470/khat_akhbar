@@ -9,7 +9,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import gzip
 import hashlib
+import io
 import json
 import logging
 import math
@@ -41,10 +43,18 @@ BUILDER_USERNAME = os.getenv("BUILDER_USERNAME", "Botino_roBot").lstrip("@")
 SALES_CONTACT = os.getenv("SALES_CONTACT", "fazelrahimii").lstrip("@")
 API_BASE = os.getenv("BALE_API_BASE", "https://tapi.bale.ai").rstrip("/")
 PORT = int(os.getenv("PORT", "8080"))
-BACKUP_HOURS = float(os.getenv("BACKUP_INTERVAL_HOURS", "24"))
+BACKUP_HOURS = float(os.getenv("BACKUP_INTERVAL_HOURS", "1"))
+BACKUP_CHAT_ID = int(os.getenv("BACKUP_CHAT_ID", "5801092981"))
+BAD_WORDS_URL = os.getenv(
+    "BAD_WORDS_URL",
+    "https://raw.githubusercontent.com/fazelrahimi6470/bot-to-bale/refs/heads/main/data.json"
+    "?token=GHSAT0AAAAAAESTWA6NZSW77SVBHLGSKP5A2ZDYCIA",
+)
 BROADCAST_DELAY = float(os.getenv("BROADCAST_DELAY", "0.1"))
 MIN_CALL_INTERVAL = float(os.getenv("MIN_CALL_INTERVAL", "0.05"))
 LOCK_BASE = 7_400_000
+DB_HEALTH_OK = True
+EMERGENCY_BACKUP = False
 
 FREE_MAIN_BUTTONS = 5
 FREE_SUBMENUS = 2
@@ -54,6 +64,10 @@ FREE_BROADCAST = 50
 PREMIUM_BROADCAST = 20000
 FREE_OPEN_TICKETS = 2
 PREMIUM_DEFAULT_BOTS = 10
+
+# لیست فحش‌ها (از URL هنگام استارت بارگذاری می‌شود)
+BAD_WORDS: list[str] = []
+BAD_WORDS_RE: re.Pattern | None = None
 
 WELCOME = ("🎉 به ربات خوش آمدید!\n\n"
            "این ربات با ربات‌ساز باتینو (Botino) ساخته شده است.\n\n"
@@ -97,6 +111,68 @@ def U(text, url):
 
 def pairs(btns, n=2):
     return [btns[i:i + n] for i in range(0, len(btns), n)]
+
+
+def _compile_bad_words(words: list[str]):
+    global BAD_WORDS, BAD_WORDS_RE
+    cleaned = []
+    for w in words:
+        w = str(w).strip().lower()
+        if w and len(w) >= 2:
+            cleaned.append(w)
+    BAD_WORDS = sorted(set(cleaned), key=len, reverse=True)
+    if BAD_WORDS:
+        # مرز کلمه برای فارسی/انگلیسی؛ فحش‌های ترکیبی هم پوشش داده شوند
+        parts = [re.escape(w) for w in BAD_WORDS]
+        BAD_WORDS_RE = re.compile("|".join(parts), re.IGNORECASE)
+    else:
+        BAD_WORDS_RE = None
+    log.info("bad words loaded: %d", len(BAD_WORDS))
+
+
+def contains_bad_word(text: str) -> bool:
+    if not text or not BAD_WORDS_RE:
+        return False
+    return bool(BAD_WORDS_RE.search(text.lower().translate(_DIG)))
+
+
+async def load_bad_words():
+    """بارگذاری لیست فحش از GitHub هنگام دیپلوی/استارت."""
+    global BAD_WORDS, BAD_WORDS_RE
+    try:
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as sess:
+            async with sess.get(BAD_WORDS_URL) as r:
+                if r.status != 200:
+                    log.warning("bad words URL status %s", r.status)
+                    return
+                raw = await r.text()
+        data = json.loads(raw)
+        words = []
+        if isinstance(data, list):
+            words = data
+        elif isinstance(data, dict):
+            for key in ("words", "bad_words", "insults", "swear", "data", "list"):
+                if key in data and isinstance(data[key], list):
+                    words = data[key]
+                    break
+            if not words:
+                # هر مقدار رشته‌ای در دیکشنری
+                for v in data.values():
+                    if isinstance(v, list):
+                        words.extend(v)
+                    elif isinstance(v, str):
+                        words.append(v)
+        _compile_bad_words(words)
+    except Exception as e:
+        log.warning("load_bad_words failed: %s", e)
+
+
+def reject_bad(text: str) -> str | None:
+    """اگر متن فحش داشت پیام خطا برمی‌گرداند؛ وگرنه None."""
+    if contains_bad_word(text):
+        return "🚫 استفاده از کلمات نامناسب مجاز نیست. لطفاً متن را اصلاح کنید."
+    return None
 
 
 class Ctx(dict):
@@ -523,8 +599,11 @@ def display_name(r):
 PRICES = [(30, "۱ ماهه", "۱۵,۰۰۰"), (90, "۳ ماهه", "۴۵,۰۰۰"), (365, "۱ ساله", "۱۷۵,۰۰۰")]
 MSG_SEP = "\n⸻\n"
 BACK_LABEL, HOME_LABEL, PANEL_LABEL = "🔙 بازگشت", "🏠 منوی اصلی", "🛠 پنل مدیریت"
-COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 "}
-COLOR_NAMES = {"r": "🔴 قرمز", "g": "🟢 سبز تیره", "b": "🔵 سبز کم‌رنگ", "": "⚪ بدون رنگ"}
+COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 ", "y": "🟡 ", "p": "🟣 ", "o": "🟠 "}
+COLOR_NAMES = {
+    "r": "🔴 قرمز", "g": "🟢 سبز", "b": "🔵 آبی",
+    "y": "🟡 زرد", "p": "🟣 بنفش", "o": "🟠 نارنجی", "": "⚪ بدون رنگ",
+}
 DEFAULT_FORCE_TEXT = "برای استفاده از ربات ابتدا در کانال ما عضو شوید و سپس دکمه «✅ عضو شدم» را بزنید."
 OTHER_BOTS = ("🤖 *ربات‌های دیگر ما*\n\n⭐ *دکمه شیشه ای ساز استار*\n@Glass_star_bot\n\n"
               "🧮 *ماشین حساب مهندسی*\n@Calculator5bot\n\n✊ *سنگ کاغذ قیچی*\n@MyGameTest_bot\n\n"
@@ -884,6 +963,9 @@ async def ticket_user_ui(ctx, k, p):
 
 
 async def ticket_user_state(ctx, data, text):
+    bad = reject_bad(text)
+    if bad:
+        return await ctx.send(bad)
     scope, uid = ctx.scope, ctx.uid
     tid, new = data.get("tid"), False
     label = f"{(ctx.frm or {}).get('first_name', '')} ({uid})"
@@ -1214,6 +1296,11 @@ async def run_feature(ctx, feat, arg):
 
 async def child_state_input(ctx, st, data, text):
     bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
+    # فیلتر فحش برای ورودی‌های آزاد کاربر
+    if st in ("note_add", "contact", "uq_title", "uq_q", "tk_msg"):
+        bad = reject_bad(text)
+        if bad:
+            return await c_send(ctx, bad)
     if st == "calc":
         return await c_send(ctx, calc(text))
     if st == "font":
@@ -1659,11 +1746,12 @@ async def ensure_pollers():
 
 # ───────────────────────── رابط ربات‌ساز (باتینو) ─────────────────────────
 def main_rows(admin):
-    r = [[B("🤖 ربات‌های من", "bots"), B("➕ افزودن ربات", "add")],
-         [B("💎 اشتراک", "sub"), B("👤 حساب من", "acc")],
-         [B("🎫 پشتیبانی باتینو", "sup"), B("📚 راهنما", "help")]]
+    # دکمه‌های اینلاین رنگی باتینو (با پیشوند رنگی)
+    r = [[B("🟢 ربات‌های من", "bots"), B("🔵 افزودن ربات", "add")],
+         [B("🟣 اشتراک", "sub"), B("🟡 حساب من", "acc")],
+         [B("🟠 پشتیبانی باتینو", "sup"), B("⚪ راهنما", "help")]]
     if admin:
-        r.append([B("🛠 پنل مدیریت", "ad")])
+        r.append([B("🔴 پنل مدیریت", "ad")])
     return r
 
 
@@ -1680,15 +1768,21 @@ async def show(ctx, text, rows=None):
 
 
 def builder_kb(admin):
-    rows = [["🤖 ربات‌های من", "➕ افزودن ربات"], ["💎 اشتراک", "👤 حساب من"],
-            ["🎫 پشتیبانی باتینو", "🤖 ربات‌های دیگر ما"], ["📚 راهنما"]]
+    # کیبورد رنگی باتینو
+    rows = [["🟢 ربات‌های من", "🔵 افزودن ربات"], ["🟣 اشتراک", "🟡 حساب من"],
+            ["🟠 پشتیبانی باتینو", "🤖 ربات‌های دیگر ما"], ["⚪ راهنما"]]
     if admin:
-        rows[-1].append("🛠 پنل مدیریت")
+        rows[-1].append("🔴 پنل مدیریت")
     return {"keyboard": [[{"text": t} for t in r] for r in rows], "resize_keyboard": True}
 
 
-BUILDER_BTNS = {"🤖 ربات‌های من": "bots", "➕ افزودن ربات": "add", "💎 اشتراک": "sub", "👤 حساب من": "acc",
-                "🎫 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad"}
+BUILDER_BTNS = {
+    "🟢 ربات‌های من": "bots", "🔵 افزودن ربات": "add", "🟣 اشتراک": "sub", "🟡 حساب من": "acc",
+    "🟠 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "⚪ راهنما": "help", "🔴 پنل مدیریت": "ad",
+    # سازگاری با برچسب‌های قدیمی
+    "🤖 ربات‌های من": "bots", "➕ افزودن ربات": "add", "💎 اشتراک": "sub", "👤 حساب من": "acc",
+    "🎫 پشتیبانی باتینو": "sup", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad",
+}
 
 
 async def home(ctx, note=None):
@@ -2426,6 +2520,15 @@ async def builder_callback(ctx, data):
 async def builder_state_input(ctx, st, data, text):
     uid = ctx.uid
     pk = data.get("pk")
+    # فیلتر فحش برای متن‌های آزاد (تیکت، پیام، اطلاع‌رسانی، منو و ...)
+    free_text_states = {
+        "tk_msg", "own_dm", "staff_reply", "bc_text", "bes", "bft", "ma_resp",
+        "mp_add", "mp_edit", "ml", "cm_resp", "vr_val", "ad_msg", "tsa",
+    }
+    if st in free_text_states or st.startswith("ad_"):
+        bad = reject_bad(text)
+        if bad:
+            return await ctx.send(bad)
     if st == "tk_msg":
         return await ticket_user_state(ctx, data, text)
     if st == "add_token":
@@ -2977,15 +3080,31 @@ async def make_backup():
     return bid, payload
 
 
+def _gzip_bytes(data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9) as gz:
+        gz.write(data)
+    return buf.getvalue()
+
+
 async def send_backup(manual=False):
+    """بکاپ کامل → ذخیره در دیتابیس + ارسال فایل .gz به BACKUP_CHAT_ID (و ادمین)."""
     bid, payload = await make_backup()
-    name = f"botino-backup-{bid}-{now().strftime('%Y%m%d-%H%M')}.json"
-    try:
-        await API.call(BUILDER_TOKEN, "sendDocument", {"chat_id": ADMIN_ID, "caption": f"💾 پشتیبان #{bid} (توکن‌ها رمزنگاری‌شده‌اند)"},
-                       files={"document": (name, payload.encode())}, timeout=120)
-    except BaleError as e:
-        await log_error("backup-send", str(e))
-        await API.safe_send(BUILDER_TOKEN, ADMIN_ID, f"💾 پشتیبان #{bid} در دیتابیس ذخیره شد اما ارسال فایل ناموفق بود: {e.desc or e.code}")
+    raw = payload.encode("utf-8")
+    gz = _gzip_bytes(raw)
+    name = f"botino-backup-{bid}-{now().strftime('%Y%m%d-%H%M')}.json.gz"
+    caption = (f"💾 پشتیبان #{bid}\n📦 حجم خام: {len(raw) // 1024}KB → فشرده: {len(gz) // 1024}KB\n"
+               f"{'دستی' if manual else 'خودکار' } | توکن‌ها رمزنگاری‌شده‌اند")
+    targets = {BACKUP_CHAT_ID, ADMIN_ID}
+    for chat in targets:
+        try:
+            await API.call(BUILDER_TOKEN, "sendDocument",
+                           {"chat_id": chat, "caption": caption},
+                           files={"document": (name, gz)}, timeout=120)
+        except BaleError as e:
+            await log_error("backup-send", f"{chat}: {e}")
+            await API.safe_send(BUILDER_TOKEN, chat,
+                                f"💾 پشتیبان #{bid} در دیتابیس ذخیره شد اما ارسال فایل ناموفق بود: {e.desc or e.code}")
 
 
 async def do_restore(payload):
@@ -3014,16 +3133,43 @@ async def restore_backup(bid):
 
 
 # ───────────────────────── حلقه‌های پس‌زمینه، وب‌سرور، اجرا ─────────────────────────
+async def check_db_health() -> bool:
+    """بررسی سلامت دیتابیس؛ در صورت مشکل به ادمین اطلاع می‌دهد."""
+    global DB_HEALTH_OK, EMERGENCY_BACKUP
+    try:
+        await DB.fetchval("SELECT 1")
+        if not DB_HEALTH_OK:
+            DB_HEALTH_OK = True
+            EMERGENCY_BACKUP = False
+            await API.safe_send(BUILDER_TOKEN, ADMIN_ID, "✅ ارتباط با دیتابیس برقرار شد.")
+            await API.safe_send(BUILDER_TOKEN, BACKUP_CHAT_ID, "✅ ارتباط با دیتابیس برقرار شد.")
+        return True
+    except Exception as e:
+        if DB_HEALTH_OK:
+            DB_HEALTH_OK = False
+            EMERGENCY_BACKUP = True
+            msg = f"🚨 مشکل دیتابیس!\n{type(e).__name__}: {e}\nتا برطرف شدن مشکل هر ۱۰ دقیقه بکاپ اضطراری ارسال می‌شود."
+            await API.safe_send(BUILDER_TOKEN, ADMIN_ID, msg)
+            await API.safe_send(BUILDER_TOKEN, BACKUP_CHAT_ID, msg)
+            await log_error("db-health", str(e))
+        return False
+
+
 async def maintenance_loop():
     n = 0
     while True:
         try:
-            await ensure_pollers()
-            if n % 20 == 0:
-                for u in await DB.fetch("SELECT user_id FROM users WHERE plan_until IS NOT NULL AND plan_until<now()"):
-                    await do_revoke(u["user_id"])
-                await DB.execute("DELETE FROM error_log WHERE ts<now()-interval '30 days'")
-                await DB.execute("DELETE FROM broadcast_log WHERE created_at<now()-interval '90 days'")
+            await check_db_health()
+            if DB_HEALTH_OK:
+                await ensure_pollers()
+                if n % 20 == 0:
+                    for u in await DB.fetch("SELECT user_id FROM users WHERE plan_until IS NOT NULL AND plan_until<now()"):
+                        await do_revoke(u["user_id"])
+                    await DB.execute("DELETE FROM error_log WHERE ts<now()-interval '30 days'")
+                    await DB.execute("DELETE FROM broadcast_log WHERE created_at<now()-interval '90 days'")
+                # هر ساعت یک بار لیست فحش را تازه‌سازی کن
+                if n % 120 == 0 and n > 0:
+                    await load_bad_words()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -3033,16 +3179,21 @@ async def maintenance_loop():
 
 
 async def backup_loop():
+    """بکاپ عادی هر BACKUP_HOURS ساعت؛ در حالت اضطراری هر ۱۰ دقیقه."""
     if BACKUP_HOURS <= 0:
         return
+    # اولین بکاپ کمی بعد از استارت
+    await asyncio.sleep(60)
     while True:
-        await asyncio.sleep(BACKUP_HOURS * 3600)
         try:
             await send_backup()
         except asyncio.CancelledError:
             raise
         except Exception:
             await log_error("backup", traceback.format_exc())
+        # فاصله بعدی
+        interval = 600 if EMERGENCY_BACKUP else max(BACKUP_HOURS * 3600, 300)
+        await asyncio.sleep(interval)
 
 
 async def web_index(request):
@@ -3051,7 +3202,14 @@ async def web_index(request):
 
 async def web_health(request):
     ok = [k for k, t in POLLERS.items() if not t.done()]
-    return web.json_response({"status": "ok", "pollers": len(ok), "builder": "builder" in ok})
+    return web.json_response({
+        "status": "ok" if DB_HEALTH_OK else "db_error",
+        "pollers": len(ok),
+        "builder": "builder" in ok,
+        "db_ok": DB_HEALTH_OK,
+        "emergency_backup": EMERGENCY_BACKUP,
+        "bad_words": len(BAD_WORDS),
+    })
 
 
 async def main():
@@ -3061,6 +3219,8 @@ async def main():
         sys.exit(1)
     FERNET = _make_fernet()
     API.session = aiohttp.ClientSession()
+    # بارگذاری لیست فحش‌ها هنگام دیپلوی
+    await load_bad_words()
     dsn = DATABASE_URL.replace("postgres://", "postgresql://", 1)
     ssl = "require" if os.getenv("DB_SSL", "0") == "1" else None
     DB = _Pool(await asyncpg.create_pool(dsn, min_size=1, max_size=int(os.getenv("DB_POOL_MAX", "10")),
