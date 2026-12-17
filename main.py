@@ -56,9 +56,9 @@ LOCK_BASE = 7_400_000
 DB_HEALTH_OK = True
 EMERGENCY_BACKUP = False
 
-FREE_MAIN_BUTTONS = 5
+FREE_MAIN_BUTTONS = 10
 FREE_SUBMENUS = 2
-FREE_SUB_BUTTONS = 5
+FREE_SUB_BUTTONS = 10
 FREE_VARIABLES = 3
 FREE_BROADCAST = 50
 PREMIUM_BROADCAST = 20000
@@ -101,12 +101,27 @@ def kb(rows):
     return {"inline_keyboard": rows}
 
 
-def B(text, data):
-    return {"text": text, "callback_data": data}
+def B(text, data, style=None):
+    """دکمه اینلاین. style: success=سبز | danger=قرمز | primary=آبی"""
+    btn = {"text": text, "callback_data": data}
+    if style in ("success", "danger", "primary"):
+        btn["style"] = style
+    return btn
 
 
-def U(text, url):
-    return {"text": text, "url": url}
+def U(text, url, style=None):
+    btn = {"text": text, "url": url}
+    if style in ("success", "danger", "primary"):
+        btn["style"] = style
+    return btn
+
+
+def KB(text, style=None):
+    """دکمه کیبورد معمولی (پایین صفحه). style مثل B."""
+    btn = {"text": text}
+    if style in ("success", "danger", "primary"):
+        btn["style"] = style
+    return btn
 
 
 def pairs(btns, n=2):
@@ -599,10 +614,13 @@ def display_name(r):
 PRICES = [(30, "۱ ماهه", "۱۵,۰۰۰"), (90, "۳ ماهه", "۴۵,۰۰۰"), (365, "۱ ساله", "۱۷۵,۰۰۰")]
 MSG_SEP = "\n⸻\n"
 BACK_LABEL, HOME_LABEL, PANEL_LABEL = "🔙 بازگشت", "🏠 منوی اصلی", "🛠 پنل مدیریت"
+# پیشوند ایموجی + نگاشت به رنگ واقعی API بله/تلگرام (style)
 COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 ", "y": "🟡 ", "p": "🟣 ", "o": "🟠 "}
+# success=سبز، danger=قرمز، primary=آبی  (API فقط همین سه تا را پشتیبانی می‌کند)
+COLOR_STYLE = {"r": "danger", "g": "success", "b": "primary", "y": "primary", "p": "primary", "o": "danger", "": None}
 COLOR_NAMES = {
-    "r": "🔴 قرمز", "g": "🟢 سبز", "b": "🔵 آبی",
-    "y": "🟡 زرد", "p": "🟣 بنفش", "o": "🟠 نارنجی", "": "⚪ بدون رنگ",
+    "r": "🔴 قرمز (danger)", "g": "🟢 سبز (success)", "b": "🔵 آبی (primary)",
+    "y": "🟡 زرد→آبی", "p": "🟣 بنفش→آبی", "o": "🟠 نارنجی→قرمز", "": "⚪ پیش‌فرض",
 }
 DEFAULT_FORCE_TEXT = "برای استفاده از ربات ابتدا در کانال ما عضو شوید و سپس دکمه «✅ عضو شدم» را بزنید."
 OTHER_BOTS = ("🤖 *ربات‌های دیگر ما*\n\n⭐ *دکمه شیشه ای ساز استار*\n@Glass_star_bot\n\n"
@@ -619,7 +637,13 @@ SPAMS: dict = {}
 
 
 def disp(i):
+    """برچسب دکمه با ایموجی رنگی."""
     return COLOR_PREFIX.get(i["color"] or "", "") + i["label"]
+
+
+def item_style(i):
+    """style واقعی API برای دکمه منو."""
+    return COLOR_STYLE.get(i.get("color") or "", None)
 
 
 def split_msgs(r):
@@ -996,22 +1020,29 @@ async def show_child_menu(ctx, parent, header=None):
     pk = ctx.bot["id"]
     items = await DB.fetch("SELECT * FROM menu_items WHERE bot_pk=$1 AND parent_id IS NOT DISTINCT FROM $2 "
                            "ORDER BY pos,id", pk, parent)
-    normal = [disp(i) for i in items if not i["glass"] and i["kind"] != "url"]
+    normal_items = [i for i in items if not i["glass"] and i["kind"] != "url"]
     glass = [i for i in items if i["glass"] or i["kind"] == "url"]
-    rows = pairs([{"text": t[:60]} for t in normal])
+    # کیبورد پایین با رنگ واقعی + ایموجی
+    rows = pairs([KB(disp(i)[:60], item_style(i)) for i in normal_items])
     if parent:
-        rows.append([{"text": BACK_LABEL}, {"text": HOME_LABEL}])
+        rows.append([KB(BACK_LABEL, "danger"), KB(HOME_LABEL, "primary")])
     elif ctx.is_owner:
-        rows.append([{"text": PANEL_LABEL}])
+        rows.append([KB(PANEL_LABEL, "primary")])
     if not rows:
-        rows = [[{"text": HOME_LABEL}]]
+        rows = [[KB(HOME_LABEL, "primary")]]
     await DB.execute("UPDATE child_users SET cur_menu=$3 WHERE bot_pk=$1 AND user_id=$2", pk, ctx.uid, parent or 0)
     text = header or "👇 یکی از گزینه‌ها را انتخاب کنید:"
     if not items and not parent:
         text = (header + "\n\n" if header else "") + "این ربات هنوز منویی ندارد."
     await c_send(ctx, text, {"keyboard": rows, "resize_keyboard": True})
     if glass:
-        g = [[U(disp(i), i["response"]) if i["kind"] == "url" else B(disp(i), f"m:{i['id']}")] for i in glass]
+        g = []
+        for i in glass:
+            st = item_style(i)
+            if i["kind"] == "url":
+                g.append([U(disp(i), i["response"], st)])
+            else:
+                g.append([B(disp(i), f"m:{i['id']}", st)])
         await c_send(ctx, "🔘 دکمه‌های شیشه‌ای:", g)
 
 
@@ -1746,12 +1777,12 @@ async def ensure_pollers():
 
 # ───────────────────────── رابط ربات‌ساز (باتینو) ─────────────────────────
 def main_rows(admin):
-    # دکمه‌های اینلاین رنگی باتینو (با پیشوند رنگی)
-    r = [[B("🟢 ربات‌های من", "bots"), B("🔵 افزودن ربات", "add")],
-         [B("🟣 اشتراک", "sub"), B("🟡 حساب من", "acc")],
-         [B("🟠 پشتیبانی باتینو", "sup"), B("⚪ راهنما", "help")]]
+    # دکمه‌های اینلاین رنگی باتینو (style واقعی + ایموجی)
+    r = [[B("🤖 ربات‌های من", "bots", "success"), B("➕ افزودن ربات", "add", "primary")],
+         [B("💎 اشتراک", "sub", "primary"), B("👤 حساب من", "acc", "success")],
+         [B("🎫 پشتیبانی باتینو", "sup", "primary"), B("📚 راهنما", "help", "primary")]]
     if admin:
-        r.append([B("🔴 پنل مدیریت", "ad")])
+        r.append([B("🛠 پنل مدیریت", "ad", "danger")])
     return r
 
 
@@ -1768,20 +1799,24 @@ async def show(ctx, text, rows=None):
 
 
 def builder_kb(admin):
-    # کیبورد رنگی باتینو
-    rows = [["🟢 ربات‌های من", "🔵 افزودن ربات"], ["🟣 اشتراک", "🟡 حساب من"],
-            ["🟠 پشتیبانی باتینو", "🤖 ربات‌های دیگر ما"], ["⚪ راهنما"]]
+    # کیبورد پایین رنگی باتینو
+    rows = [
+        [KB("🤖 ربات‌های من", "success"), KB("➕ افزودن ربات", "primary")],
+        [KB("💎 اشتراک", "primary"), KB("👤 حساب من", "success")],
+        [KB("🎫 پشتیبانی باتینو", "primary"), KB("🤖 ربات‌های دیگر ما", "success")],
+        [KB("📚 راهنما", "primary")],
+    ]
     if admin:
-        rows[-1].append("🔴 پنل مدیریت")
-    return {"keyboard": [[{"text": t} for t in r] for r in rows], "resize_keyboard": True}
+        rows[-1].append(KB("🛠 پنل مدیریت", "danger"))
+    return {"keyboard": rows, "resize_keyboard": True}
 
 
 BUILDER_BTNS = {
-    "🟢 ربات‌های من": "bots", "🔵 افزودن ربات": "add", "🟣 اشتراک": "sub", "🟡 حساب من": "acc",
-    "🟠 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "⚪ راهنما": "help", "🔴 پنل مدیریت": "ad",
-    # سازگاری با برچسب‌های قدیمی
     "🤖 ربات‌های من": "bots", "➕ افزودن ربات": "add", "💎 اشتراک": "sub", "👤 حساب من": "acc",
-    "🎫 پشتیبانی باتینو": "sup", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad",
+    "🎫 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad",
+    # سازگاری با برچسب‌های قدیمی رنگی
+    "🟢 ربات‌های من": "bots", "🔵 افزودن ربات": "add", "🟣 اشتراک": "sub", "🟡 حساب من": "acc",
+    "🟠 پشتیبانی باتینو": "sup", "⚪ راهنما": "help", "🔴 پنل مدیریت": "ad",
 }
 
 
