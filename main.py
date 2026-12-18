@@ -425,16 +425,22 @@ ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_channel TEXT DEFAULT '';
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_text TEXT DEFAULT '';
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS antispam BOOLEAN DEFAULT TRUE;
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS ticket_subjects TEXT DEFAULT E'عمومی\nفنی\nمالی\nسایر';
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS min_withdraw INT DEFAULT 10000;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS glass BOOLEAN DEFAULT FALSE;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS color TEXT DEFAULT '';
 ALTER TABLE child_users ADD COLUMN IF NOT EXISTS cur_menu INT DEFAULT 0;
 ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS days INT DEFAULT 30;
+CREATE TABLE IF NOT EXISTS withdrawals(
+ id SERIAL PRIMARY KEY, bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,
+ user_id BIGINT, amount BIGINT, method TEXT, details TEXT,
+ status TEXT DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now());
 """
 
 BACKUP_TABLES = ["users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables",
-                 "child_users", "transactions", "tickets", "ticket_messages", "notes", "daily_stats", "user_quizzes", "quiz_answers"]
+                 "child_users", "transactions", "tickets", "ticket_messages", "notes", "daily_stats",
+                 "user_quizzes", "quiz_answers", "withdrawals"]
 SERIAL_TABLES = ["purchase_requests", "bots", "menu_items", "transactions", "tickets",
-                 "ticket_messages", "notes", "user_quizzes", "quiz_answers"]
+                 "ticket_messages", "notes", "user_quizzes", "quiz_answers", "withdrawals"]
 
 
 async def _init_conn(conn):
@@ -567,29 +573,37 @@ FEATURES = {
     "tk_new": "🎫 تیکت جدید", "tk_list": "📋 پیگیری تیکت", "tk_msg": "✉️ پیام به مدیر",
     "wallet": "👛 کیف پول", "daily": "🎁 جایزه روزانه", "referral": "🔗 دعوت دوستان",
     "top": "🥇 برترین‌ها (سکه)", "ref_top": "👥 برترین دعوت‌کنندگان", "other_bots": "🤖 ربات‌های دیگر ما",
+    "earn": "💰 کسب درآمد", "withdraw": "💸 درخواست برداشت",
 }
 PREMIUM_FEATURES = {"rps", "slot"}
 
 
-def _f(k):
-    return {"label": FEATURES[k], "kind": "f:" + k}
+def _f(k, color=""):
+    d = {"label": FEATURES[k], "kind": "f:" + k}
+    if color:
+        d["color"] = color
+    return d
 
 
 TEMPLATES = {
     "calc": {"title": "🧮 ماشین‌حساب", "start": "سلام {first_name}! 🧮 به ماشین‌حساب خوش آمدید.",
-             "items": [_f("calc"), {"label": "ℹ️ راهنما", "kind": "text",
+             "items": [_f("calc", "g"), {"label": "ℹ️ راهنما", "kind": "text", "color": "b",
                                     "response": "چهار عمل اصلی: + - * /\nدرصد: 20% از 150\nتوان: 2^10\nریشه: sqrt(81) یا root(27,3)"},
-                       _f("account")]},
+                       _f("account", "b")]},
     "dice": {"title": "🎲 تاس و سرگرمی", "start": "سلام {first_name}! 🎲 بیا بازی کنیم.",
-             "items": [_f("dice"), _f("coin"), _f("guess"), _f("account")], "premium_items": [_f("rps"), _f("slot")]},
+             "items": [_f("dice", "g"), _f("coin", "b"), _f("guess", "g"), _f("account", "b")],
+             "premium_items": [_f("rps", "r"), _f("slot", "r")]},
     "quiz": {"title": "❓ آزمون و اطلاعات عمومی", "start": "سلام {first_name}! ❓ آماده آزمون هستی؟",
-             "items": [_f("quiz"), _f("quiz_top"), _f("make_quiz"), _f("my_quizzes"), _f("account")]},
+             "items": [_f("quiz", "g"), _f("quiz_top", "b"), _f("make_quiz", "g"), _f("my_quizzes", "b"), _f("account", "b")]},
     "notes": {"title": "📝 یادداشت‌برداری", "start": "سلام {first_name}! 📝 یادداشت‌هایت را اینجا نگه دار.",
-              "items": [_f("note_add"), _f("note_list"), _f("note_clear"), _f("account")]},
+              "items": [_f("note_add", "g"), _f("note_list", "b"), _f("note_clear", "r"), _f("account", "b")]},
     "support": {"title": "🎧 پشتیبانی", "start": "سلام {first_name}! 🎧 چطور می‌توانیم کمک کنیم؟",
-                "items": [_f("tk_new"), _f("tk_list"), _f("tk_msg"), _f("account")]},
+                "items": [_f("tk_new", "g"), _f("tk_list", "b"), _f("tk_msg", "b"), _f("account", "b")]},
     "font": {"title": "🔤 فونت‌ساز", "start": "سلام {first_name}! 🔤 متنت را به فونت‌های زیبا تبدیل کن.",
-             "items": [_f("font"), _f("account")]},
+             "items": [_f("font", "g"), _f("account", "b")]},
+    "earn": {"title": "💰 کسب درآمد", "start": "سلام {first_name}! 💰 با دعوت دوستان درآمد کسب کنید.\n\nهر دعوت موفق: {referral_reward} تومان",
+             "items": [_f("earn", "g"), _f("referral", "b"), _f("withdraw", "r"), _f("ref_top", "b"), _f("account", "b")],
+             "defaults": {"referral_reward": 1000, "min_withdraw": 10000, "daily_reward": 0}},
 }
 
 BUILTIN_VARS = {"user_id", "first_name", "username", "coins", "balance", "level", "rank", "referral_count", "score",
@@ -614,18 +628,20 @@ def display_name(r):
 PRICES = [(30, "۱ ماهه", "۱۵,۰۰۰"), (90, "۳ ماهه", "۴۵,۰۰۰"), (365, "۱ ساله", "۱۷۵,۰۰۰")]
 MSG_SEP = "\n⸻\n"
 BACK_LABEL, HOME_LABEL, PANEL_LABEL = "🔙 بازگشت", "🏠 منوی اصلی", "🛠 پنل مدیریت"
-# پیشوند ایموجی + نگاشت به رنگ واقعی API بله/تلگرام (style)
-COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 ", "y": "🟡 ", "p": "🟣 ", "o": "🟠 "}
-# success=سبز، danger=قرمز، primary=آبی  (API فقط همین سه تا را پشتیبانی می‌کند)
-COLOR_STYLE = {"r": "danger", "g": "success", "b": "primary", "y": "primary", "p": "primary", "o": "danger", "": None}
+# فقط سه رنگ: قرمز / سبز / آبی
+COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 "}
+COLOR_STYLE = {"r": "danger", "g": "success", "b": "primary", "": None}
 COLOR_NAMES = {
-    "r": "🔴 قرمز (danger)", "g": "🟢 سبز (success)", "b": "🔵 آبی (primary)",
-    "y": "🟡 زرد→آبی", "p": "🟣 بنفش→آبی", "o": "🟠 نارنجی→قرمز", "": "⚪ پیش‌فرض",
+    "r": "🔴 قرمز", "g": "🟢 سبز", "b": "🔵 آبی", "": "⚪ پیش‌فرض",
 }
 DEFAULT_FORCE_TEXT = "برای استفاده از ربات ابتدا در کانال ما عضو شوید و سپس دکمه «✅ عضو شدم» را بزنید."
 OTHER_BOTS = ("🤖 *ربات‌های دیگر ما*\n\n⭐ *دکمه شیشه ای ساز استار*\n@Glass_star_bot\n\n"
               "🧮 *ماشین حساب مهندسی*\n@Calculator5bot\n\n✊ *سنگ کاغذ قیچی*\n@MyGameTest_bot\n\n"
               "🧬*شبیه‌ساز زندگی*\n@Shabihsaz_zendegi_bot")
+RATE_LINKS = {
+    "bazoo": "https://ble.ir/BazooStoreBot?start=rate_Botino_roBot",
+    "dumbbell": "https://ble.ir/dumbbellbot?start=kit_Botino_roBot",
+}
 QUOTES = ["هر روز یک قدم کوچک، در پایان سال یک مسیر بزرگ است.", "شکست یعنی یک تجربه‌ی تازه، نه پایان راه.",
           "امروز را بساز؛ فردا از آن تشکر می‌کند.", "پیشرفت یعنی هر روز کمی بهتر از دیروز.",
           "آرام ولی بی‌وقفه برو؛ مهم ادامه دادن است.", "کار بزرگ با شروعی کوچک و ادامه‌ای مداوم ساخته می‌شود.",
@@ -697,6 +713,21 @@ def norm_channel(t):
         return t
     t = t.lstrip("@")
     return "@" + t if re.fullmatch(r"[A-Za-z0-9_]{3,}", t) else ""
+
+
+def parse_channels(raw):
+    """لیست کانال‌ها از متن (هر خط یا جدا با کاما/فاصله)."""
+    out, seen = [], set()
+    for part in re.split(r"[\n,،]+", raw or ""):
+        ch = norm_channel(part)
+        if ch and ch not in seen:
+            seen.add(ch)
+            out.append(ch)
+    return out
+
+
+def channels_text(bot):
+    return "\n".join(parse_channels(bot.get("force_channel") or ""))
 
 
 async def get_subjects(scope):
@@ -806,27 +837,52 @@ def font_all(text):
 
 
 async def is_member(bot, token, uid):
-    ch = (bot["force_channel"] or "").strip()
-    if not ch:
+    """عضویت در همه کانال‌های اجباری را چک می‌کند. True = همه اوکی."""
+    chs = parse_channels(bot.get("force_channel") or "")
+    if not chs:
         return True
     ck = (bot["id"], uid)
-    if time.monotonic() - MEMBER_CACHE.get(ck, -1e9) < 300:
+    if time.monotonic() - MEMBER_CACHE.get(ck, -1e9) < 120:
         return True
+    for ch in chs:
+        try:
+            r = await API.call(token, "getChatMember", {"chat_id": ch, "user_id": uid}, retries=2)
+        except BaleError as e:
+            warn_key = (bot["id"], ch)
+            if warn_key not in FJ_WARNED:
+                FJ_WARNED.add(warn_key)
+                await API.safe_send(token, bot["owner_id"],
+                                    f"⚠️ بررسی عضویت در {ch} ناموفق بود. ربات را ادمین آن کانال کنید. — {e.desc or e.code}")
+            await log_error(f"forcejoin:{bot['id']}:{ch}", str(e))
+            # اگر API خطا داد، آن کانال را رد نکن (تا ربات قفل نشود)
+            continue
+        if not r or r.get("status") not in ("member", "administrator", "creator", "owner"):
+            return False
+    MEMBER_CACHE[ck] = time.monotonic()
+    return True
+
+
+async def missing_channels(bot, token, uid):
+    """لیست کانال‌هایی که کاربر عضو نیست."""
+    chs = parse_channels(bot.get("force_channel") or "")
+    miss = []
+    for ch in chs:
+        try:
+            r = await API.call(token, "getChatMember", {"chat_id": ch, "user_id": uid}, retries=1)
+            if not r or r.get("status") not in ("member", "administrator", "creator", "owner"):
+                miss.append(ch)
+        except BaleError:
+            pass
+    return miss
+
+
+async def check_bot_admin(token, bot_id, ch):
+    """آیا ربات ادمین کانال است؟"""
     try:
-        r = await API.call(token, "getChatMember", {"chat_id": ch, "user_id": uid}, retries=2)
-    except BaleError as e:
-        if bot["id"] not in FJ_WARNED:
-            FJ_WARNED.add(bot["id"])
-            await API.safe_send(token, bot["owner_id"], "⚠️ نتوانستم عضویت کاربران را بررسی کنم. مطمئن شوید ربات در کانال "
-                                                        f"{ch} ادمین است. (تا آن زمان عضویت اجباری اعمال نمی‌شود) — {e.desc or e.code}")
-        await log_error(f"forcejoin:{bot['id']}", str(e))
-        return True
-    if not r:
-        return True
-    if r.get("status") in ("member", "administrator", "creator", "owner"):
-        MEMBER_CACHE[ck] = time.monotonic()
-        return True
-    return False
+        r = await API.call(token, "getChatMember", {"chat_id": ch, "user_id": bot_id}, retries=1)
+        return bool(r and r.get("status") in ("administrator", "creator", "owner"))
+    except BaleError:
+        return False
 
 
 # ───────────────────────── متغیرها ─────────────────────────
@@ -1113,7 +1169,7 @@ async def handle_referral(ctx, raw):
         await adjust_coins(bot["id"], inviter, reward, "referral", uid)
         if ctx.prem:  # رفرال پیشرفته: پاداش به دعوت‌شده هم می‌رسد
             await adjust_coins(bot["id"], uid, max(reward // 2, 1), "referral_bonus", inviter)
-    await API.safe_send(ctx.token, inviter, f"🎉 یک نفر با لینک شما عضو شد! +{reward} سکه")
+    await API.safe_send(ctx.token, inviter, f"🎉 یک نفر با لینک شما عضو شد! +{reward} تومان")
 
 
 async def child_callback(ctx, data):
@@ -1129,6 +1185,15 @@ async def child_callback(ctx, data):
             return await c_send(ctx, "⚠️ این گزینه دیگر وجود ندارد.")
         return await open_item(ctx, item)
     if k == "fj":
+        MEMBER_CACHE.pop((bot["id"], uid), None)
+        if bot["force_join"] and parse_channels(bot.get("force_channel") or "") and not await is_member(bot, ctx.token, uid):
+            miss = await missing_channels(bot, ctx.token, uid) or parse_channels(bot["force_channel"])
+            rows = []
+            for ch in miss:
+                if ch.startswith("@"):
+                    rows.append([U(f"📢 عضویت در {ch}", f"https://ble.ir/{ch[1:]}", "success")])
+            rows.append([B("✅ عضو شدم — بررسی مجدد", "fj", "success")])
+            return await c_send(ctx, "⚠️ هنوز در همه کانال‌ها عضو نشده‌اید:\n" + "\n".join(f"• {c}" for c in miss), rows)
         return await show_child_menu(ctx, None, await render(bot["start_text"], ctx))
     if k == "pclose" and ctx.is_owner:
         return await show_child_menu(ctx, None, "🏠 منوی اصلی")
@@ -1259,8 +1324,40 @@ async def run_feature(ctx, feat, arg):
         cu = await DB.fetchrow("SELECT referral_count FROM child_users WHERE bot_pk=$1 AND user_id=$2", pk, uid)
         link = f"https://ble.ir/{bot['username']}?start=ref_{uid}"
         return await c_send(ctx, f"🔗 لینک دعوت اختصاصی شما:\n{link}\n\n👥 دعوت‌های موفق: {cu['referral_count']}\n"
-                                 f"🎁 پاداش هر دعوت: {bot['referral_reward']} سکه",
-                            [[B("👥 جدول رتبه‌بندی", "f:ref_top")]])
+                                 f"🎁 پاداش هر دعوت: {bot['referral_reward']} تومان",
+                            [[B("👥 جدول رتبه‌بندی", "f:ref_top", "primary")]])
+    if feat == "earn":
+        cu = await DB.fetchrow("SELECT * FROM child_users WHERE bot_pk=$1 AND user_id=$2", pk, uid)
+        link = f"https://ble.ir/{bot['username']}?start=ref_{uid}"
+        min_w = bot.get("min_withdraw") or 10000
+        return await c_send(ctx,
+                            f"💰 پنل کسب درآمد\n\n"
+                            f"💵 موجودی: {cu['coins']} تومان\n"
+                            f"👥 دعوت‌های موفق: {cu['referral_count']}\n"
+                            f"🎁 پاداش هر دعوت: {bot['referral_reward']} تومان\n"
+                            f"💸 حداقل برداشت: {min_w} تومان\n\n"
+                            f"🔗 لینک دعوت شما:\n{link}",
+                            [[B("🔗 کپی لینک / دعوت", "f:referral", "success"),
+                              B("💸 درخواست برداشت", "f:withdraw", "danger")],
+                             [B("👥 برترین دعوت‌کنندگان", "f:ref_top", "primary")]])
+    if feat == "withdraw":
+        cu = await DB.fetchrow("SELECT coins FROM child_users WHERE bot_pk=$1 AND user_id=$2", pk, uid)
+        min_w = bot.get("min_withdraw") or 10000
+        if (cu["coins"] or 0) < min_w:
+            return await c_send(ctx, f"❌ موجودی شما ({cu['coins']} تومان) کمتر از حداقل برداشت ({min_w} تومان) است.")
+        return await c_send(ctx,
+                            f"💸 درخواست برداشت\nموجودی: {cu['coins']} تومان\nحداقل: {min_w} تومان\n\n"
+                            "روش دریافت را انتخاب کنید:",
+                            [[B("💳 کارت‌به‌کارت", "f:wd_card", "success"),
+                              B("🎁 پاکت هدیه", "f:wd_gift", "primary")],
+                             [B("🔙", "f:earn", "primary")]])
+    if feat == "wd_card":
+        await set_state(pk, uid, "wd_card")
+        return await c_send(ctx, "💳 شماره کارت و نام صاحب کارت را بفرستید.\nمثال:\n6037999...\nعلی محمدی\n\n(لغو: /cancel)")
+    if feat == "wd_gift":
+        await set_state(pk, uid, "wd_gift")
+        return await c_send(ctx, "🎁 آیدی کاربری که پاکت هدیه برای او ارسال شود را بفرستید "
+                                 "(یوزرنیم یا شناسه عددی).\n\n(لغو: /cancel)")
     if feat == "note_add":
         await set_state(pk, uid, "note_add")
         return await c_send(ctx, "📝 متن یادداشت را بفرستید (لغو: /cancel):")
@@ -1325,6 +1422,30 @@ async def run_feature(ctx, feat, arg):
     await c_send(ctx, "⚠️ این قابلیت پشتیبانی نمی‌شود.")
 
 
+async def finish_withdraw(ctx, method, details):
+    """ثبت درخواست برداشت و کسر موجودی."""
+    bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
+    await clear_state(pk, uid)
+    cu = await DB.fetchrow("SELECT coins FROM child_users WHERE bot_pk=$1 AND user_id=$2", pk, uid)
+    min_w = bot.get("min_withdraw") or 10000
+    amount = cu["coins"] or 0
+    if amount < min_w:
+        return await c_send(ctx, f"❌ موجودی کمتر از حداقل برداشت ({min_w} تومان) است.")
+    # کسر موجودی تا زمان تأیید/رد ادمین
+    await adjust_coins(pk, uid, -amount, "withdraw_hold")
+    wid = await DB.fetchval(
+        "INSERT INTO withdrawals(bot_pk,user_id,amount,method,details) VALUES($1,$2,$3,$4,$5) RETURNING id",
+        pk, uid, amount, method, details[:500])
+    name = (ctx.frm or {}).get("first_name") or ""
+    un = (ctx.frm or {}).get("username") or ""
+    await API.safe_send(ctx.token, bot["owner_id"],
+                        f"💸 درخواست برداشت #{wid}\n👤 {name} (@{un})\n🆔 {uid}\n"
+                        f"💰 {amount} تومان\nروش: {method}\n{details}",
+                        [[B("👁 مشاهده", f"wdv:{pk}:{wid}", "primary")]])
+    return await c_send(ctx, f"✅ درخواست برداشت #{wid} ثبت شد.\nمبلغ: {amount} تومان\nروش: {method}\n"
+                             "پس از بررسی مدیر نتیجه اعلام می‌شود.")
+
+
 async def child_state_input(ctx, st, data, text):
     bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
     # فیلتر فحش برای ورودی‌های آزاد کاربر
@@ -1332,6 +1453,28 @@ async def child_state_input(ctx, st, data, text):
         bad = reject_bad(text)
         if bad:
             return await c_send(ctx, bad)
+    if st == "wd_card":
+        lines = [x.strip() for x in text.split("\n") if x.strip()]
+        card = re.sub(r"\D", "", text.translate(_DIG))
+        if len(card) < 12:
+            return await c_send(ctx, "❌ شماره کارت معتبر بفرستید (همراه نام صاحب کارت).\nمثال:\n6037...1234\nعلی محمدی")
+        name = ""
+        for ln in lines:
+            if re.search(r"[آ-یA-Za-z]", ln) and not re.fullmatch(r"[\d\s\-]+", ln.translate(_DIG)):
+                name = ln
+                break
+        if not name:
+            parts = text.translate(_DIG).split()
+            name = " ".join(p for p in parts if not re.fullmatch(r"\d+", p))
+        if not name:
+            return await c_send(ctx, "❌ نام صاحب کارت را هم بنویسید.")
+        return await finish_withdraw(ctx, "کارت‌به‌کارت", f"کارت: {card}\nصاحب کارت: {name}")
+    if st == "wd_gift":
+        target = text.strip().lstrip("@")
+        if not target or len(target) < 3:
+            return await c_send(ctx, "❌ یک آیدی معتبر بفرستید (مثلاً username یا شناسه عددی).")
+        detail = f"آیدی گیرنده پاکت: {target}" if target.isdigit() else f"آیدی گیرنده پاکت: @{target}"
+        return await finish_withdraw(ctx, "پاکت هدیه", detail)
     if st == "calc":
         return await c_send(ctx, calc(text))
     if st == "font":
@@ -1501,11 +1644,21 @@ async def child_handler(bot_pk, token, upd):
     ctx.send = lambda t, rows=None: c_send(ctx, t, rows)
     if cq:
         await API.safe(token, "answerCallbackQuery", {"callback_query_id": cq.get("id")})
-    if bot["force_join"] and bot["force_channel"] and not is_owner and not await is_member(bot, token, uid):
-        ch = bot["force_channel"]
-        rows = [[U("📢 عضویت در کانال", f"https://ble.ir/{ch[1:]}")]] if ch.startswith("@") else []
-        rows.append([B("✅ عضو شدم", "fj")])
-        return await c_send(ctx, bot["force_text"] or DEFAULT_FORCE_TEXT, rows)
+    if bot["force_join"] and parse_channels(bot.get("force_channel") or "") and not is_owner:
+        # اجازه بده دکمه «عضو شدم» همیشه پردازش شود
+        if not (cq and (data or "").startswith("fj")):
+            if not await is_member(bot, token, uid):
+                miss = await missing_channels(bot, token, uid) or parse_channels(bot["force_channel"])
+                rows = []
+                for ch in miss:
+                    if ch.startswith("@"):
+                        rows.append([U(f"📢 عضویت در {ch}", f"https://ble.ir/{ch[1:]}", "success")])
+                    else:
+                        rows.append([B(f"📢 کانال {ch}", "fj", "primary")])
+                rows.append([B("✅ عضو شدم — بررسی مجدد", "fj", "success")])
+                txt = bot["force_text"] or DEFAULT_FORCE_TEXT
+                txt += "\n\n📌 کانال‌های لازم:\n" + "\n".join(f"• {c}" for c in miss)
+                return await c_send(ctx, txt, rows)
     if cq:
         return await child_callback(ctx, data)
     if text is None:
@@ -1777,10 +1930,13 @@ async def ensure_pollers():
 
 # ───────────────────────── رابط ربات‌ساز (باتینو) ─────────────────────────
 def main_rows(admin):
-    # دکمه‌های اینلاین رنگی باتینو (style واقعی + ایموجی)
-    r = [[B("🤖 ربات‌های من", "bots", "success"), B("➕ افزودن ربات", "add", "primary")],
-         [B("💎 اشتراک", "sub", "primary"), B("👤 حساب من", "acc", "success")],
-         [B("🎫 پشتیبانی باتینو", "sup", "primary"), B("📚 راهنما", "help", "primary")]]
+    # ترتیب منطقی: ساخت → حساب → پشتیبانی → راهنما
+    r = [
+        [B("🤖 ربات‌های من", "bots", "success"), B("➕ افزودن ربات", "add", "primary")],
+        [B("👤 حساب من", "acc", "success"), B("💎 اشتراک", "sub", "primary")],
+        [B("🎫 پشتیبانی", "sup", "primary"), B("⭐ ثبت نظر", "rate", "success")],
+        [B("📚 راهنما", "help", "primary"), B("🤖 ربات‌های دیگر", "others", "success")],
+    ]
     if admin:
         r.append([B("🛠 پنل مدیریت", "ad", "danger")])
     return r
@@ -1799,22 +1955,24 @@ async def show(ctx, text, rows=None):
 
 
 def builder_kb(admin):
-    # کیبورد پایین رنگی باتینو
+    # کیبورد پایین — همان ترتیب اینلاین
     rows = [
         [KB("🤖 ربات‌های من", "success"), KB("➕ افزودن ربات", "primary")],
-        [KB("💎 اشتراک", "primary"), KB("👤 حساب من", "success")],
-        [KB("🎫 پشتیبانی باتینو", "primary"), KB("🤖 ربات‌های دیگر ما", "success")],
-        [KB("📚 راهنما", "primary")],
+        [KB("👤 حساب من", "success"), KB("💎 اشتراک", "primary")],
+        [KB("🎫 پشتیبانی", "primary"), KB("⭐ ثبت نظر", "success")],
+        [KB("📚 راهنما", "primary"), KB("🤖 ربات‌های دیگر", "success")],
     ]
     if admin:
-        rows[-1].append(KB("🛠 پنل مدیریت", "danger"))
+        rows.append([KB("🛠 پنل مدیریت", "danger")])
     return {"keyboard": rows, "resize_keyboard": True}
 
 
 BUILDER_BTNS = {
     "🤖 ربات‌های من": "bots", "➕ افزودن ربات": "add", "💎 اشتراک": "sub", "👤 حساب من": "acc",
-    "🎫 پشتیبانی باتینو": "sup", "🤖 ربات‌های دیگر ما": "others", "📚 راهنما": "help", "🛠 پنل مدیریت": "ad",
-    # سازگاری با برچسب‌های قدیمی رنگی
+    "🎫 پشتیبانی": "sup", "🎫 پشتیبانی باتینو": "sup", "⭐ ثبت نظر": "rate",
+    "🤖 ربات‌های دیگر": "others", "🤖 ربات‌های دیگر ما": "others",
+    "📚 راهنما": "help", "🛠 پنل مدیریت": "ad",
+    # سازگاری با برچسب‌های قدیمی
     "🟢 ربات‌های من": "bots", "🔵 افزودن ربات": "add", "🟣 اشتراک": "sub", "🟡 حساب من": "acc",
     "🟠 پشتیبانی باتینو": "sup", "⚪ راهنما": "help", "🔴 پنل مدیریت": "ad",
 }
@@ -1824,9 +1982,12 @@ async def home(ctx, note=None):
     await clear_state(ctx.ss, ctx.uid)
     if ctx.panel:
         return await bot_panel(ctx, ctx.panel)
-    await API.safe_send(ctx.token, ctx.chat, (note + "\n\n" if note else "") +
-                        "🤖 به باتینو خوش آمدید!\nاینجا می‌توانید بدون کدنویسی برای پیام‌رسان بله ربات بسازید.",
-                        builder_kb(ctx.admin))
+    text = (note + "\n\n" if note else "") + (
+        "🤖 به *باتینو* خوش آمدید!\n"
+        "بدون کدنویسی برای پیام‌رسان بله ربات بسازید.\n\n"
+        "👇 از منوی زیر شروع کنید:"
+    )
+    await API.safe_send(ctx.token, ctx.chat, text, builder_kb(ctx.admin))
 
 
 async def ask(ctx, state, data, prompt, back="home"):
@@ -1943,18 +2104,25 @@ async def bot_panel(ctx, pk):
     if b["last_error"]:
         txt += f"\nآخرین خطا: {b['last_error'][:120]}"
     rows = []
+    # ردیف ۱: وضعیت روشن/خاموش
     if not ctx.panel:
-        rows.append([B("🔴 خاموش کردن" if b["active"] else "🟢 روشن کردن", f"bt:{pk}")])
-    rows += [[B("🧩 منوساز", f"mb:{pk}:0"), B("📦 قالب‌ها", f"tp:{pk}")],
-             [B("⌨️ دستورات", f"cm:{pk}"), B("🧮 متغیرها", f"vr:{pk}")],
-             [B("⚙️ تنظیمات", f"be:{pk}"), B("🧪 پیش‌نمایش و بررسی", f"pv:{pk}:0")],
-             [B("📢 اطلاع‌رسانی", f"bc:{pk}"), B("📊 آمار", f"st:{pk}")],
-             [B("💰 مدیریت سکه", f"co:{pk}"), B("🎫 تیکت‌ها", f"sl:{pk}:0")]]
+        rows.append([B("🔴 خاموش کردن" if b["active"] else "🟢 روشن کردن", f"bt:{pk}",
+                       "danger" if b["active"] else "success")])
+    # ردیف ۲–۳: ساخت محتوا
+    rows += [
+        [B("🧩 منوساز", f"mb:{pk}:0", "success"), B("📦 قالب‌ها", f"tp:{pk}", "primary")],
+        [B("⌨️ دستورات", f"cm:{pk}", "primary"), B("🧮 متغیرها", f"vr:{pk}", "primary")],
+        # ردیف ۴: تنظیمات و آزمایش
+        [B("⚙️ تنظیمات", f"be:{pk}", "primary"), B("🧪 پیش‌نمایش", f"pv:{pk}:0", "success")],
+        # ردیف ۵: عملیات روزانه
+        [B("📢 اطلاع‌رسانی", f"bc:{pk}", "primary"), B("📊 آمار", f"st:{pk}", "success")],
+        [B("💰 مدیریت سکه", f"co:{pk}", "success"), B("🎫 تیکت‌ها", f"sl:{pk}:0", "primary")],
+    ]
     if not ctx.panel:
-        rows.append([B("🔄 بروزرسانی اطلاعات", f"bi:{pk}"), B("🗑 حذف", f"bd:{pk}")])
+        rows.append([B("🔄 بروزرسانی", f"bi:{pk}", "primary"), B("🗑 حذف ربات", f"bd:{pk}", "danger")])
         rows.append([B("🔙 بازگشت", "bots" if not ctx.admin or b["owner_id"] == ctx.uid else "adbl:0")])
     else:
-        rows.append([B("🏠 بستن پنل", "pclose")])
+        rows.append([B("🏠 بستن پنل", "pclose", "danger")])
     await show(ctx, txt, rows)
 
 
@@ -2081,7 +2249,7 @@ async def toggle_bot(ctx, pk):
 async def delete_bot_data(pk):
     await stop_poller(pk)
     await DB.execute("DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE bot_pk=$1)", pk)
-    for t in ("tickets", "notes", "transactions", "daily_stats", "user_state", "broadcast_log"):
+    for t in ("tickets", "notes", "transactions", "daily_stats", "user_state", "broadcast_log", "withdrawals"):
         col = "scope" if t == "user_state" else "bot_pk"
         await DB.execute(f"DELETE FROM {t} WHERE {col}=$1", pk)
     await DB.execute("DELETE FROM user_state WHERE scope=$1", -pk)
@@ -2223,8 +2391,16 @@ async def apply_template(pk, key, prem):
     t = TEMPLATES[key]
     await DB.execute("DELETE FROM menu_items WHERE bot_pk=$1", pk)
     for it in t["items"] + (t.get("premium_items", []) if prem else []):
-        await add_item(pk, None, it["label"], it["kind"], it.get("response", ""))
+        await add_item(pk, None, it["label"], it["kind"], it.get("response", ""),
+                       glass=False, color=it.get("color", ""))
+    defs = t.get("defaults") or {}
     await DB.execute("UPDATE bots SET start_text=$2,template=$3 WHERE id=$1", pk, t["start"], key)
+    if "referral_reward" in defs:
+        await DB.execute("UPDATE bots SET referral_reward=$2 WHERE id=$1", pk, int(defs["referral_reward"]))
+    if "min_withdraw" in defs:
+        await DB.execute("UPDATE bots SET min_withdraw=$2 WHERE id=$1", pk, int(defs["min_withdraw"]))
+    if "daily_reward" in defs:
+        await DB.execute("UPDATE bots SET daily_reward=$2 WHERE id=$1", pk, int(defs["daily_reward"]))
 
 
 async def bot_stats(ctx, pk):
@@ -2328,6 +2504,13 @@ async def builder_callback(ctx, data):
                           [[B("🏠", "home")]])
     if k == "others":
         return await show(ctx, OTHER_BOTS, [[B("🏠", "home")]])
+    if k == "rate":
+        return await show(ctx,
+                          "⭐ ثبت نظر و امتیاز به باتینو\n\n"
+                          "با ثبت نظر در فروشگاه‌های زیر از ما حمایت کنید 🙏",
+                          [[U("🛒 بازو استور", RATE_LINKS["bazoo"], "success")],
+                           [U("🏋️ دامبل", RATE_LINKS["dumbbell"], "primary")],
+                           [B("🏠 خانه", "home")]])
     if k == "sup":
         return await show(ctx, "🎫 پشتیبانی باتینو", [[B("➕ تیکت جدید", "tn"), B("📋 تیکت‌های من", "tl")], [B("🏠", "home")]])
     if k in ("tn", "ts", "tl", "tv", "ta", "tc", "to", "tdone"):
@@ -2407,17 +2590,23 @@ async def builder_callback(ctx, data):
     if k == "be":
         b = await DB.fetchrow("SELECT * FROM bots WHERE id=$1", pk)
         subs = len(await get_subjects(pk))
-        txt = (f"⚙️ تنظیمات @{b['username']}\n\n✏️ متن شروع:\n{b['start_text'][:300]}\n\n"
-               f"🎁 جایزه روزانه: {b['daily_reward']}\n🔗 پاداش دعوت: {b['referral_reward']}\n"
+        chs = parse_channels(b.get("force_channel") or "")
+        ch_line = "، ".join(chs) if chs else "—"
+        txt = (f"⚙️ تنظیمات @{b['username']}\n\n✏️ متن شروع:\n{(b['start_text'] or '')[:300]}\n\n"
+               f"🎁 جایزه روزانه: {b['daily_reward']}\n🔗 پاداش هر دعوت: {b['referral_reward']} تومان\n"
+               f"💸 حداقل برداشت: {b.get('min_withdraw') or 10000} تومان\n"
                f"🛡 ضداسپم: {'روشن' if b['antispam'] else 'خاموش'}\n"
-               f"📢 عضویت اجباری: {'روشن' if b['force_join'] else 'خاموش'} | کانال: {b['force_channel'] or '—'}\n"
+               f"📢 عضویت اجباری: {'روشن' if b['force_join'] else 'خاموش'}\n"
+               f"📡 کانال‌ها ({len(chs)}): {ch_line}\n"
                f"🎫 بخش‌های تیکت: {subs}")
         rows = [[B("✏️ متن شروع", f"bes:{pk}")],
-                [B("🎁 جایزه روزانه 💎", f"ber:{pk}:d"), B("🔗 پاداش دعوت 💎", f"ber:{pk}:r")],
+                [B("🎁 جایزه روزانه", f"ber:{pk}:d"), B("🔗 پاداش دعوت", f"ber:{pk}:r")],
+                [B("💸 حداقل برداشت", f"bmw:{pk}")],
                 [B(f"🛡 ضداسپم: {'خاموش کن' if b['antispam'] else 'روشن کن'}", f"bas:{pk}")],
                 [B(f"📢 عضویت اجباری: {'خاموش کن' if b['force_join'] else 'روشن کن'}", f"bfj:{pk}")],
-                [B("📡 کانال عضویت", f"bfc:{pk}"), B("📝 متن عضویت", f"bft:{pk}")],
-                [B("🎫 بخش‌های تیکت", f"tsb:{pk}")]]
+                [B("📡 مدیریت کانال‌ها", f"bfc:{pk}"), B("📝 متن عضویت", f"bft:{pk}")],
+                [B("🎫 بخش‌های تیکت", f"tsb:{pk}")],
+                [B("💸 درخواست‌های برداشت", f"wdl:{pk}:0")]]
         if not ctx.panel:
             rows.append([B("🔑 تغییر توکن", f"bet:{pk}")])
         rows.append([B("🔙", f"b:{pk}")])
@@ -2425,9 +2614,10 @@ async def builder_callback(ctx, data):
     if k == "bes":
         return await ask(ctx, "bes", {"pk": pk}, "✏️ متن شروع جدید را بفرستید (متغیرها مجازند):", f"be:{pk}")
     if k == "ber":
-        if not prem:
-            return await show(ctx, "💎 تنظیم پاداش‌ها (تنظیمات پیشرفته) فقط در پلن ویژه است.", [[B("🔙", f"be:{pk}")]])
-        return await ask(ctx, "ber", {"pk": pk, "w": p[2]}, "عدد جدید پاداش را بفرستید (۰ تا ۱۰۰۰۰):", f"be:{pk}")
+        return await ask(ctx, "ber", {"pk": pk, "w": p[2]},
+                         "عدد جدید را بفرستید (۰ تا ۱۰٬۰۰۰٬۰۰۰).\nبرای پاداش دعوت واحد تومان است.", f"be:{pk}")
+    if k == "bmw":
+        return await ask(ctx, "bmw", {"pk": pk}, "حداقل مبلغ قابل برداشت (تومان) را بفرستید:", f"be:{pk}")
     if k == "bet":
         if ctx.panel:
             return
@@ -2437,14 +2627,69 @@ async def builder_callback(ctx, data):
         return await builder_callback(ctx, f"be:{pk}")
     if k == "bfj":
         cur = await DB.fetchrow("SELECT force_join,force_channel FROM bots WHERE id=$1", pk)
-        if not cur["force_join"] and not cur["force_channel"]:
-            return await ask(ctx, "bfc", {"pk": pk}, "📡 آیدی کانال را بفرستید (مثلاً @mychannel). ربات باید ادمین کانال باشد:", f"be:{pk}")
+        if not cur["force_join"] and not parse_channels(cur.get("force_channel") or ""):
+            return await show(ctx, "ابتدا حداقل یک کانال اضافه کنید.",
+                              [[B("📡 مدیریت کانال‌ها", f"bfc:{pk}")], [B("🔙", f"be:{pk}")]])
         await DB.execute("UPDATE bots SET force_join=NOT force_join WHERE id=$1", pk)
         return await builder_callback(ctx, f"be:{pk}")
     if k == "bfc":
-        return await ask(ctx, "bfc", {"pk": pk}, "📡 آیدی کانال را بفرستید (مثلاً @mychannel). ربات باید ادمین کانال باشد:", f"be:{pk}")
+        b = await DB.fetchrow("SELECT force_channel FROM bots WHERE id=$1", pk)
+        chs = parse_channels(b.get("force_channel") or "")
+        txt = "📡 کانال‌های عضویت اجباری\nربات باید در هر کانال ادمین باشد.\n\n"
+        txt += ("\n".join(f"• {c}" for c in chs) if chs else "— هنوز کانالی نیست —")
+        rows = [[B(f"🗑 {c}", f"bfd:{pk}:{i}")] for i, c in enumerate(chs)]
+        rows += [[B("➕ افزودن کانال", f"bfa:{pk}")], [B("🔙", f"be:{pk}")]]
+        return await show(ctx, txt, rows)
+    if k == "bfa":
+        return await ask(ctx, "bfc", {"pk": pk},
+                         "📡 آیدی کانال را بفرستید (مثلاً @mychannel).\nچند کانال: هر کدام در یک خط.\nربات باید ادمین باشد.", f"bfc:{pk}")
+    if k == "bfd":
+        b = await DB.fetchrow("SELECT force_channel FROM bots WHERE id=$1", pk)
+        chs = parse_channels(b.get("force_channel") or "")
+        idx = int(p[2])
+        if 0 <= idx < len(chs):
+            chs.pop(idx)
+            await DB.execute("UPDATE bots SET force_channel=$2 WHERE id=$1", pk, "\n".join(chs))
+        return await builder_callback(ctx, f"bfc:{pk}")
     if k == "bft":
         return await ask(ctx, "bft", {"pk": pk}, "📝 متن پیام عضویت اجباری را بفرستید:", f"be:{pk}")
+    if k == "wdl":
+        page = int(p[2]) if len(p) > 2 else 0
+        size = 8
+        total = await DB.fetchval("SELECT count(*) FROM withdrawals WHERE bot_pk=$1 AND status='pending'", pk)
+        rows = await DB.fetch("SELECT * FROM withdrawals WHERE bot_pk=$1 AND status='pending' ORDER BY id DESC LIMIT $2 OFFSET $3",
+                              pk, size, page * size)
+        nav = ([B("◀️", f"wdl:{pk}:{page - 1}")] if page else []) + (
+            [B("▶️", f"wdl:{pk}:{page + 1}")] if (page + 1) * size < total else [])
+        btns = [[B(f"#{r['id']} · {r['user_id']} · {r['amount']} · {r['method']}", f"wdv:{pk}:{r['id']}")] for r in rows]
+        return await show(ctx, f"💸 درخواست‌های برداشت در انتظار ({total})",
+                          btns + ([nav] if nav else []) + [[B("🔙", f"be:{pk}")]])
+    if k == "wdv":
+        wid = int(p[2])
+        w = await DB.fetchrow("SELECT * FROM withdrawals WHERE id=$1 AND bot_pk=$2", wid, pk)
+        if not w:
+            return await show(ctx, "پیدا نشد.", [[B("🔙", f"wdl:{pk}:0")]])
+        txt = (f"💸 برداشت #{w['id']}\n👤 کاربر: {w['user_id']}\n💰 مبلغ: {w['amount']} تومان\n"
+               f"روش: {w['method']}\nجزئیات:\n{w['details']}\nوضعیت: {w['status']}\n{fmt_dt(w['created_at'])}")
+        rows = []
+        if w["status"] == "pending":
+            rows.append([B("✅ پرداخت شد", f"wdo:{pk}:{wid}"), B("❌ رد", f"wdx:{pk}:{wid}")])
+        rows.append([B("🔙", f"wdl:{pk}:0")])
+        return await show(ctx, txt, rows)
+    if k in ("wdo", "wdx"):
+        wid = int(p[2])
+        st = "paid" if k == "wdo" else "rejected"
+        w = await DB.fetchrow("UPDATE withdrawals SET status=$3 WHERE id=$1 AND bot_pk=$2 AND status='pending' RETURNING *",
+                             wid, pk, st)
+        if w:
+            msg = (f"✅ درخواست برداشت #{wid} به مبلغ {w['amount']} تومان تأیید و پرداخت شد."
+                   if st == "paid" else f"❌ درخواست برداشت #{wid} رد شد. مبلغ به موجودی شما برگشت.")
+            tok_row = await DB.fetchval("SELECT token_enc FROM bots WHERE id=$1", pk)
+            if tok_row:
+                await API.safe_send(dec(tok_row), w["user_id"], msg)
+            if st == "rejected":
+                await adjust_coins(pk, w["user_id"], w["amount"], "withdraw_refund")
+        return await builder_callback(ctx, f"wdv:{pk}:{wid}")
     if k == "tsb":
         subs = await get_subjects(pk)
         return await show(ctx, "🎫 بخش‌های تیکت (کاربر هنگام ثبت تیکت یکی را انتخاب می‌کند):\n" + "\n".join("• " + x for x in subs),
@@ -2618,12 +2863,14 @@ async def builder_state_input(ctx, st, data, text):
         await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙 پنل ربات", f"b:{pk}")]])
     if st == "ber" and b:
-        if not text.translate(_DIG).isdigit() or int(text.translate(_DIG)) > 10000:
-            return await ctx.send("❌ عدد بین ۰ تا ۱۰۰۰۰ بفرستید.")
+        v = text.translate(_DIG).strip().replace(",", "").replace("،", "")
+        if not v.isdigit() or int(v) > 10_000_000:
+            return await ctx.send("❌ عدد بین ۰ تا ۱۰٬۰۰۰٬۰۰۰ بفرستید.")
         col = "daily_reward" if data["w"] == "d" else "referral_reward"
-        await DB.execute(f"UPDATE bots SET {col}=$2 WHERE id=$1", pk, int(text.translate(_DIG)))
+        await DB.execute(f"UPDATE bots SET {col}=$2 WHERE id=$1", pk, int(v))
         await clear_state(ctx.ss, uid)
-        return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"be:{pk}")]])
+        unit = "تومان" if data["w"] == "r" else ""
+        return await ctx.send(f"✅ ذخیره شد{(' — ' + v + ' تومان') if unit else ''}.", [[B("🔙", f"be:{pk}")]])
     if st == "bet" and b:
         tok = text.strip()
         if ctx.msg and ctx.msg.get("message_id"):
@@ -2686,21 +2933,43 @@ async def builder_state_input(ctx, st, data, text):
         await clear_state(ctx.ss, uid)
         return await ctx.send("✅ ذخیره شد.", [[B("🔙", f"mi:{pk}:{data['id']}")]])
     if st == "bfc" and b:
-        ch = norm_channel(text)
-        if not ch:
-            return await ctx.send("❌ آیدی نامعتبر است. مثال: @mychannel")
-        warn = ""
-        try:
-            await API.call(dec(b["token_enc"]), "getChatMember", {"chat_id": ch, "user_id": b["bot_id"]}, retries=1)
-        except BaleError:
-            warn = "\n⚠️ ادمین‌بودن ربات در کانال تأیید نشد؛ ربات را ادمین کانال کنید وگرنه عضویت اجباری اعمال نمی‌شود."
-        await DB.execute("UPDATE bots SET force_channel=$2 WHERE id=$1", pk, ch)
+        new_chs = parse_channels(text)
+        if not new_chs:
+            return await ctx.send("❌ آیدی نامعتبر است. مثال: @mychannel\nچند کانال: هر کدام در یک خط")
+        tok = dec(b["token_enc"])
+        ok_list, fail_list = [], []
+        for ch in new_chs:
+            if await check_bot_admin(tok, b["bot_id"], ch):
+                ok_list.append(ch)
+            else:
+                fail_list.append(ch)
+        if not ok_list and fail_list:
+            return await ctx.send(
+                "❌ ربات در هیچ‌کدام از کانال‌ها ادمین نیست.\n"
+                "ابتدا ربات را ادمین کانال کنید، سپس دوباره آیدی را بفرستید.\n"
+                + "\n".join(fail_list))
+        existing = parse_channels(b.get("force_channel") or "")
+        merged = existing[:]
+        for ch in ok_list:
+            if ch not in merged:
+                merged.append(ch)
+        await DB.execute("UPDATE bots SET force_channel=$2 WHERE id=$1", pk, "\n".join(merged))
         await clear_state(ctx.ss, uid)
-        return await ctx.send(f"✅ کانال ذخیره شد: {ch}{warn}", [[B("🔙 تنظیمات", f"be:{pk}")]])
+        msg = "✅ کانال‌های اضافه‌شده:\n" + "\n".join(ok_list)
+        if fail_list:
+            msg += "\n\n⚠️ این‌ها به‌خاطر نبودن ادمین اضافه نشدند:\n" + "\n".join(fail_list)
+        return await ctx.send(msg, [[B("📡 مدیریت کانال‌ها", f"bfc:{pk}")], [B("🔙 تنظیمات", f"be:{pk}")]])
     if st == "bft" and b:
         await DB.execute("UPDATE bots SET force_text=$2 WHERE id=$1", pk, text[:1000])
         await clear_state(ctx.ss, uid)
         return await ctx.send("✅ متن عضویت اجباری ذخیره شد.", [[B("🔙 تنظیمات", f"be:{pk}")]])
+    if st == "bmw" and b:
+        v = text.translate(_DIG).strip().replace(",", "").replace("،", "")
+        if not v.isdigit() or int(v) < 0 or int(v) > 100_000_000:
+            return await ctx.send("❌ عدد معتبر بین ۰ تا ۱۰۰٬۰۰۰٬۰۰۰ بفرستید.")
+        await DB.execute("UPDATE bots SET min_withdraw=$2 WHERE id=$1", pk, int(v))
+        await clear_state(ctx.ss, uid)
+        return await ctx.send(f"✅ حداقل برداشت: {int(v)} تومان", [[B("🔙", f"be:{pk}")]])
     if st == "tsa" and b:
         subs = await get_subjects(pk)
         name = text.strip()[:30]
