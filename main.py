@@ -40,7 +40,7 @@ BUILDER_TOKEN = os.getenv("BUILDER_BOT_TOKEN", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "1369192211"))
 BUILDER_USERNAME = os.getenv("BUILDER_USERNAME", "Botino_roBot").lstrip("@")
-SALES_CONTACT = os.getenv("SALES_CONTACT", "fazelrahimii").lstrip("@")
+SALES_CONTACT = os.getenv("SALES_CONTACT", "fazellrahimii").lstrip("@")
 API_BASE = os.getenv("BALE_API_BASE", "https://tapi.bale.ai").rstrip("/")
 PORT = int(os.getenv("PORT", "8080"))
 BACKUP_HOURS = float(os.getenv("BACKUP_INTERVAL_HOURS", "1"))
@@ -101,6 +101,15 @@ def is_premium(u):
     return bool(u and u["plan_until"] and u["plan_until"] > now())
 
 
+def plan_label(u):
+    if not is_premium(u):
+        return "🆓 رایگان"
+    # اگر بیش از ۵۰ سال مانده باشد = همیشگی
+    if u["plan_until"] and u["plan_until"] > now() + timedelta(days=365 * 50):
+        return "💎 ویژه همیشگی ♾️"
+    return f"💎 ویژه تا {fmt_dt(u['plan_until'])}"
+
+
 def bot_limit(u):
     return int(u["bot_limit"] or PREMIUM_DEFAULT_BOTS) if is_premium(u) else 1
 
@@ -119,6 +128,14 @@ def B(text, data, style=None):
 
 def U(text, url, style=None):
     btn = {"text": text, "url": url}
+    if style in ("success", "danger", "primary"):
+        btn["style"] = style
+    return btn
+
+
+def C(text, copy_text, style=None):
+    """دکمه کپی متن (copy_text) — در کلاینت‌های پشتیبانی‌کننده مستقیم کپی می‌شود."""
+    btn = {"text": text, "copy_text": {"text": str(copy_text)[:256]}}
     if style in ("success", "danger", "primary"):
         btn["style"] = style
     return btn
@@ -255,9 +272,17 @@ class BaleAPI:
                 if files:
                     form = aiohttp.FormData()
                     for k, v in (payload or {}).items():
-                        form.add_field(k, v if isinstance(v, str) else json.dumps(v))
-                    for name, (fname, content) in files.items():
-                        form.add_field(name, content, filename=fname)
+                        form.add_field(str(k), v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
+                    for field, info in files.items():
+                        # (filename, bytes|BytesIO) یا (filename, bytes|BytesIO, content_type)
+                        if len(info) == 3:
+                            fname, content, ctype = info
+                        else:
+                            fname, content = info
+                            ctype = "application/octet-stream"
+                        if isinstance(content, (bytes, bytearray)):
+                            content = io.BytesIO(content)
+                        form.add_field(field, content, filename=fname, content_type=ctype)
                     kw = {"data": form}
                 else:
                     kw = {"json": payload or {}}
@@ -276,10 +301,14 @@ class BaleAPI:
                 return data.get("result")
             code = data.get("error_code", status)
             ra = (data.get("parameters") or {}).get("retry_after")
-            if code == 429 and attempt < retries - 1:
-                await asyncio.sleep(min(float(ra or 2), 30))
+            desc = data.get("description", "") or ""
+            # آپلود فایل گاهی موقتاً fail می‌شود؛ دوباره تلاش کن
+            if attempt < retries - 1 and (
+                code == 429 or code >= 500 or "upload" in desc.lower() or "file" in desc.lower()
+            ):
+                await asyncio.sleep(min(float(ra or (2 * (attempt + 1))), 30))
                 continue
-            raise BaleError(code, data.get("description", ""), ra)
+            raise BaleError(code, desc, ra)
 
     async def safe(self, token, method, payload=None, **kw):
         try:
@@ -436,6 +465,7 @@ ALTER TABLE bots ADD COLUMN IF NOT EXISTS ticket_subjects TEXT DEFAULT E'عمو�
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS min_withdraw INT DEFAULT 10000;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS glass BOOLEAN DEFAULT FALSE;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS color TEXT DEFAULT '';
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS send_mode TEXT DEFAULT 'all';
 ALTER TABLE child_users ADD COLUMN IF NOT EXISTS cur_menu INT DEFAULT 0;
 ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS days INT DEFAULT 30;
 CREATE TABLE IF NOT EXISTS withdrawals(
@@ -669,6 +699,7 @@ FEATURES = {
     "wallet": "👛 کیف پول", "daily": "🎁 جایزه روزانه", "referral": "🔗 دعوت دوستان",
     "top": "🥇 برترین‌ها (سکه)", "ref_top": "👥 برترین دعوت‌کنندگان", "other_bots": "🤖 ربات‌های دیگر ما",
     "earn": "💰 کسب درآمد", "withdraw": "💸 درخواست برداشت",
+    "myid": "🆔 نمایش آیدی من", "shuffle": "🔀 بهم‌ریختن متن", "b64": "📦 Base64",
 }
 PREMIUM_FEATURES = {"rps", "slot"}
 
@@ -699,6 +730,32 @@ TEMPLATES = {
     "earn": {"title": "💰 کسب درآمد", "start": "سلام {first_name}! 💰 با دعوت دوستان درآمد کسب کنید.\n\nهر دعوت موفق: {referral_reward} تومان",
              "items": [_f("earn", "g"), _f("referral", "b"), _f("withdraw", "r"), _f("ref_top", "b"), _f("account", "b")],
              "defaults": {"referral_reward": 1000, "min_withdraw": 10000, "daily_reward": 0}},
+    "tools": {"title": "🛠 جعبه‌ابزار", "start": "سلام {first_name}! 🛠 ابزارهای کاربردی در اختیار شماست.",
+              "items": [_f("calc", "g"), _f("font", "b"), _f("password", "g"), _f("counter", "b"),
+                        _f("random", "g"), _f("date", "b"), _f("myid", "g"), _f("shuffle", "b"),
+                        _f("b64", "g"), _f("account", "b")]},
+    "fun": {"title": "🎉 سرگرمی کامل", "start": "سلام {first_name}! 🎉 آماده تفریح هستی؟",
+            "items": [_f("dice", "g"), _f("coin", "b"), _f("guess", "g"), _f("quote", "b"),
+                      _f("quiz", "g"), _f("account", "b")],
+            "premium_items": [_f("rps", "r"), _f("slot", "r")]},
+    "channel": {"title": "📢 ربات کانال/عضویت", "start": "سلام {first_name}!\nبرای دسترسی کامل عضو کانال شو و دکمه زیر را بزن.",
+                "items": [
+                    {"label": "✅ عضو شدم", "kind": "text", "color": "g",
+                     "response": "عالی! حالا می‌تونی از منو استفاده کنی 🌟"},
+                    {"label": "ℹ️ درباره ما", "kind": "text", "color": "b",
+                     "response": "به ربات رسمی ما خوش آمدید.\nبرای ارتباط از پشتیبانی استفاده کنید."},
+                    _f("tk_new", "b"), _f("account", "b")],
+                "defaults": {}},
+    "shop": {"title": "🛒 فروشگاهی ساده", "start": "سلام {first_name}! 🛒 به فروشگاه خوش آمدید.",
+             "items": [
+                 {"label": "🛍 محصولات", "kind": "text", "color": "g",
+                  "response": "لیست محصولات:\n۱) محصول نمونه — قیمت توافقی\n۲) برای سفارش به پشتیبانی پیام دهید"},
+                 {"label": "💳 نحوه پرداخت", "kind": "text", "color": "b",
+                  "response": "پرداخت از طریق پاکت هدیه یا کارت‌به‌کارت انجام می‌شود.\nپس از پرداخت رسید را به پشتیبانی بفرستید."},
+                 _f("tk_new", "r"), _f("tk_list", "b"), _f("account", "b")]},
+    "motivation": {"title": "💬 انگیزشی", "start": "سلام {first_name}! 💬 یک جمله انگیزشی بگیر و روزت را بساز.",
+                   "items": [_f("quote", "g"), _f("daily", "b"), _f("account", "b")],
+                   "defaults": {"daily_reward": 5}},
 }
 
 BUILTIN_VARS = {"user_id", "first_name", "username", "coins", "balance", "level", "rank", "referral_count", "score",
@@ -720,8 +777,20 @@ def display_name(r):
 
 
 # ───────────────────────── ابزارهای جدید ─────────────────────────
-PRICES = [(30, "۱ ماهه", "۱۵,۰۰۰"), (90, "۳ ماهه", "۴۵,۰۰۰"), (365, "۱ ساله", "۱۷۵,۰۰۰")]
+# days=0 یعنی همیشگی (lifetime)
+PRICES = [
+    (30, "۱ ماهه", "۱۵,۰۰۰"),
+    (90, "۳ ماهه", "۴۵,۰۰۰"),
+    (365, "۱ ساله", "۱۷۵,۰۰۰"),
+    (0, "همیشگی ♾️", "۵۰۰,۰۰۰"),
+]
 MSG_SEP = "\n⸻\n"
+PAYMENT_GUIDE = (
+    "💳 روش پرداخت:\n"
+    "۱) پاکت هدیه به @{contact}\n"
+    "۲) کارت‌به‌کارت (جزئیات را از @{contact} بگیرید)\n\n"
+    "پس از پرداخت، درخواست را ثبت کنید یا به @{contact} رسید بفرستید."
+)
 BACK_LABEL, HOME_LABEL, PANEL_LABEL = "🔙 بازگشت", "🏠 منوی اصلی", "🛠 پنل مدیریت"
 # فقط سه رنگ: قرمز / سبز / آبی
 COLOR_PREFIX = {"r": "🔴 ", "g": "🟢 ", "b": "🔵 "}
@@ -1206,8 +1275,13 @@ async def open_item(ctx, item):
         return await c_send(ctx, f"🔗 {item['label']}\n{item['response']}")
     if kind.startswith("f:"):
         return await run_feature(ctx, kind[2:], None)
+    raw_parts = split_msgs(item["response"])
+    mode = (item.get("send_mode") or "all").lower()
+    if mode == "random" and raw_parts:
+        raw_parts = [random.choice(raw_parts)]
+    parts = [await render(m, ctx) for m in raw_parts]
+    # زیرمنو؟
     n = await DB.fetchval("SELECT count(*) FROM menu_items WHERE parent_id=$1", item["id"])
-    parts = [await render(m, ctx) for m in split_msgs(item["response"])]
     if n:
         for t in parts[:-1]:
             await c_send(ctx, t)
@@ -1504,6 +1578,34 @@ async def run_feature(ctx, feat, arg):
                                               "🆕 کاربر جدید امروز: {bot_new_today}", ctx))
     if feat == "other_bots":
         return await c_send(ctx, OTHER_BOTS)
+    if feat == "myid":
+        fr = ctx.frm or {}
+        name = (fr.get("first_name") or "") + ((" " + fr["last_name"]) if fr.get("last_name") else "")
+        name = name.strip() or "—"
+        un = ("@" + fr["username"]) if fr.get("username") else "—"
+        kind = "🤖 ربات" if fr.get("is_bot") else "👤 کاربر"
+        await set_state(pk, uid, "myid")
+        rows = [
+            [C("📋 کپی آیدی", str(uid), "success"), C("📋 کپی نام", name, "primary")],
+        ]
+        if fr.get("username"):
+            rows.append([C("📋 کپی یوزرنیم", fr["username"], "primary")])
+        rows.append([B("❌ لغو", "f:account", "danger")])
+        return await c_send(ctx,
+                            f"🆔 اطلاعات شما\n"
+                            f"نوع: {kind}\n"
+                            f"آیدی: `{uid}`\n"
+                            f"نام: {name}\n"
+                            f"یوزرنیم: {un}\n\n"
+                            "📩 پیام هر کاربر، ربات یا کانال را فوروارد کنید تا مشخصاتش را بگویم.\n"
+                            "(لغو: /cancel)",
+                            rows)
+    if feat == "shuffle":
+        await set_state(pk, uid, "shuffle")
+        return await c_send(ctx, "🔀 متن خود را بفرستید تا حروف/کلمات آن به‌هم ریخته شود:")
+    if feat == "b64":
+        await set_state(pk, uid, "b64")
+        return await c_send(ctx, "📦 متن را بفرستید:\n• اگر متن عادی باشد → Base64 می‌شود\n• اگر Base64 باشد → رمزگشایی می‌شود")
     if feat == "make_quiz":
         return await uq_new(ctx)
     if feat == "my_quizzes":
@@ -1535,13 +1637,116 @@ async def finish_withdraw(ctx, method, details):
                              "پس از بررسی مدیر نتیجه اعلام می‌شود.")
 
 
+def extract_forward_info(msg):
+    """
+    از پیام فورواردشده مشخصات مبدأ را برمی‌گرداند:
+    {kind, id, name, username, text} یا None
+    """
+    if not msg:
+        return None
+
+    def pack(kind, eid, name, username=None):
+        name = (name or "").strip() or "—"
+        un = ("@" + username) if username else "—"
+        lines = [
+            "🔎 مشخصات مبدأ فوروارد",
+            f"نوع: {kind}",
+            f"آیدی: `{eid}`" if eid is not None else "آیدی: — (در دسترس نیست)",
+            f"نام: {name}",
+            f"یوزرنیم: {un}",
+        ]
+        return {
+            "kind": kind,
+            "id": str(eid) if eid is not None else None,
+            "name": name if name != "—" else None,
+            "username": username,
+            "text": "\n".join(lines),
+        }
+
+    # API کلاسیک — کاربر / ربات
+    ff = msg.get("forward_from")
+    if ff and ff.get("id"):
+        kind = "🤖 ربات" if ff.get("is_bot") else "👤 کاربر"
+        name = f"{ff.get('first_name') or ''} {ff.get('last_name') or ''}".strip()
+        return pack(kind, ff["id"], name, ff.get("username"))
+
+    # API کلاسیک — کانال / گروه
+    fc = msg.get("forward_from_chat")
+    if fc and fc.get("id"):
+        ctype = {"channel": "📢 کانال", "supergroup": "👥 سوپرگروه",
+                 "group": "👥 گروه", "private": "👤 خصوصی"}.get(fc.get("type"), "💬 چت")
+        return pack(ctype, fc["id"], fc.get("title") or "", fc.get("username"))
+
+    # API جدید forward_origin
+    fo = msg.get("forward_origin") or msg.get("forward_from_origin") or {}
+    otype = fo.get("type")
+    if otype == "user" and (fo.get("sender_user") or {}).get("id"):
+        u = fo["sender_user"]
+        kind = "🤖 ربات" if u.get("is_bot") else "👤 کاربر"
+        name = f"{u.get('first_name') or ''} {u.get('last_name') or ''}".strip()
+        return pack(kind, u["id"], name, u.get("username"))
+    if otype == "channel" and (fo.get("chat") or {}).get("id"):
+        ch = fo["chat"]
+        return pack("📢 کانال", ch["id"], ch.get("title") or "", ch.get("username"))
+    if otype == "chat":
+        ch = fo.get("sender_chat") or fo.get("chat") or {}
+        if ch.get("id"):
+            ctype = {"channel": "📢 کانال", "supergroup": "👥 سوپرگروه",
+                     "group": "👥 گروه"}.get(ch.get("type"), "💬 چت")
+            return pack(ctype, ch["id"], ch.get("title") or "", ch.get("username"))
+    if otype == "hidden_user" or msg.get("forward_sender_name"):
+        name = fo.get("sender_user_name") or msg.get("forward_sender_name") or "ناشناس"
+        return pack("👤 کاربر (مخفی)", None, name, None)
+    if msg.get("forward_date") or msg.get("is_automatic_forward"):
+        return pack("❓ فوروارد (محدود)", None, "نامشخص", None)
+    return None
+
+
+def myid_copy_rows(info):
+    """دکمه‌های کپی آیدی / نام / یوزرنیم."""
+    rows = []
+    row = []
+    if info.get("id"):
+        row.append(C("📋 کپی آیدی", info["id"], "success"))
+    if info.get("name"):
+        row.append(C("📋 کپی نام", info["name"], "primary"))
+    if row:
+        rows.append(row)
+    if info.get("username"):
+        rows.append([C("📋 کپی یوزرنیم", info["username"], "primary")])
+    rows.append([B("🔁 فوروارد بعدی", "f:myid", "success")])
+    return rows
+
+
 async def child_state_input(ctx, st, data, text):
     bot, pk, uid = ctx.bot, ctx.bot["id"], ctx.uid
     # فیلتر فحش برای ورودی‌های آزاد کاربر
-    if st in ("note_add", "contact", "uq_title", "uq_q", "tk_msg"):
+    if st in ("note_add", "contact", "uq_title", "uq_q", "tk_msg") and text:
         bad = reject_bad(text)
         if bad:
             return await c_send(ctx, bad)
+    if st == "myid":
+        info = extract_forward_info(ctx.msg)
+        if info:
+            return await c_send(ctx,
+                                info["text"] + "\n\n📩 پیام دیگری فوروارد کنید یا /cancel",
+                                myid_copy_rows(info))
+        # اگر خودش پیام داد (فوروارد نبود) باز هم آیدی خودش را با دکمه کپی بده
+        fr = ctx.frm or {}
+        name = f"{fr.get('first_name') or ''} {fr.get('last_name') or ''}".strip() or "—"
+        self_info = {
+            "kind": "🤖 ربات" if fr.get("is_bot") else "👤 کاربر",
+            "id": str(uid),
+            "name": name if name != "—" else None,
+            "username": fr.get("username"),
+            "text": (f"⚠️ این پیام فوروارد نبود — مشخصات خود شما:\n"
+                     f"نوع: {'🤖 ربات' if fr.get('is_bot') else '👤 کاربر'}\n"
+                     f"آیدی: `{uid}`\nنام: {name}\n"
+                     f"یوزرنیم: {'@' + fr['username'] if fr.get('username') else '—'}"),
+        }
+        return await c_send(ctx,
+                            self_info["text"] + "\n\n📩 برای گرفتن آیدی دیگران، پیامشان را فوروارد کنید.",
+                            myid_copy_rows(self_info))
     if st == "wd_card":
         lines = [x.strip() for x in text.split("\n") if x.strip()]
         card = re.sub(r"\D", "", text.translate(_DIG))
@@ -1564,6 +1769,28 @@ async def child_state_input(ctx, st, data, text):
             return await c_send(ctx, "❌ یک آیدی معتبر بفرستید (مثلاً username یا شناسه عددی).")
         detail = f"آیدی گیرنده پاکت: {target}" if target.isdigit() else f"آیدی گیرنده پاکت: @{target}"
         return await finish_withdraw(ctx, "پاکت هدیه", detail)
+    if st == "shuffle":
+        words = text.split()
+        if len(words) > 1:
+            random.shuffle(words)
+            out = " ".join(words)
+        else:
+            chars = list(text)
+            random.shuffle(chars)
+            out = "".join(chars)
+        return await c_send(ctx, f"🔀 نتیجه:\n{out}")
+    if st == "b64":
+        t = text.strip()
+        try:
+            # اگر base64 معتبر بود رمزگشایی کن
+            pad = "=" * (-len(t) % 4)
+            decoded = base64.b64decode(t + pad, validate=False).decode("utf-8")
+            if decoded and all(c.isprintable() or c in "\n\r\t" for c in decoded):
+                return await c_send(ctx, f"📦 رمزگشایی:\n{decoded[:3500]}")
+        except Exception:
+            pass
+        enc = base64.b64encode(t.encode("utf-8")).decode("ascii")
+        return await c_send(ctx, f"📦 Base64:\n{enc}")
     if st == "calc":
         return await c_send(ctx, calc(text))
     if st == "font":
@@ -1755,7 +1982,10 @@ async def child_handler(bot_pk, token, upd):
             await ans_task
         return await child_callback(ctx, data)
     if text is None:
-        st, _ = await get_state(bot_pk, uid)
+        st, sd = await get_state(bot_pk, uid)
+        # حالت نمایش آیدی: فوروارد عکس/فایل/بدون متن هم قبول شود
+        if st == "myid":
+            return await child_state_input(ctx, st, sd, "")
         if st:
             await c_send(ctx, "⚠️ فقط پیام متنی پشتیبانی می‌شود.")
         return
@@ -1920,7 +2150,8 @@ async def uq_callback(ctx, k, p):
             f"{r['user_id']},{q(r['name'])},{r['score']},{r['total']},{q('-'.join(str(x + 1) for x in r['answers']))}" for r in rows)
         try:
             await API.call(ctx.token, "sendDocument", {"chat_id": ctx.chat, "caption": z["title"]},
-                           files={"document": (f"quiz-{qid}.csv", ("\ufeff" + csv).encode("utf-8"))}, timeout=60)
+                           files={"document": (f"quiz-{qid}.csv", ("\ufeff" + csv).encode("utf-8"), "text/csv")},
+                           timeout=60)
         except BaleError as e:
             await c_send(ctx, f"❌ ارسال فایل ناموفق بود ({e.desc or e.code}). از لیست نتایج استفاده کنید.")
 
@@ -2429,8 +2660,10 @@ async def item_editor(ctx, pk, iid):
     is_text = kind == "text"
     kd = "متنی" if is_text else ("لینک" if kind == "url" else "ویژگی: " + FEATURES.get(kind[2:], "؟"))
     shape = "🪟 شیشه‌ای" if (i["glass"] or kind == "url") else "⌨️ کیبوردی"
+    mode = (i.get("send_mode") or "all").lower()
+    mode_label = "🎲 رندوم (یکی از پیام‌ها)" if mode == "random" else "📜 همه پیام‌ها به‌ترتیب"
     txt = (f"🔘 {disp(i)}\nنوع: {kd}\nنمایش: {shape}\nرنگ: {COLOR_NAMES.get(i['color'] or '', '⚪ بدون رنگ')}\n"
-           f"دکمه‌های زیرمجموعه: {n}\n")
+           f"ارسال: {mode_label}\nدکمه‌های زیرمجموعه: {n}\n")
     msgs = split_msgs(i["response"]) if is_text else []
     if is_text:
         txt += "\n📨 پیام‌ها:\n" + ("\n".join(f"{k}. {m[:70]}" for k, m in enumerate(msgs, 1)) or "— خالی —")
@@ -2441,13 +2674,16 @@ async def item_editor(ctx, pk, iid):
         top.append(B("🪟/⌨️ تغییر نمایش", f"mg:{pk}:{iid}"))
     rows = [top] + pairs([B(v, f"mc:{pk}:{iid}:{k or 'n'}") for k, v in COLOR_NAMES.items()])
     if is_text:
-        rows.append([B("➕ افزودن پیام", f"mpa:{pk}:{iid}")])
+        rows.append([B(
+            "🎲 حالت: رندوم" if mode != "random" else "📜 حالت: همه پیام‌ها",
+            f"msm:{pk}:{iid}", "primary")])
+        rows.append([B("➕ افزودن پیام", f"mpa:{pk}:{iid}", "success")])
         for k in range(len(msgs)):
-            rows.append([B(f"✏️ پیام {k + 1}", f"mpe:{pk}:{iid}:{k}"), B(f"🗑 پیام {k + 1}", f"mpd:{pk}:{iid}:{k}")])
+            rows.append([B(f"✏️ پیام {k + 1}", f"mpe:{pk}:{iid}:{k}"), B(f"🗑 پیام {k + 1}", f"mpd:{pk}:{iid}:{k}", "danger")])
         rows.append([B(f"➕ دکمه‌های زیرمجموعه ({n})", f"mb:{pk}:{iid}")])
     if kind == "url":
         rows.append([B("✏️ ویرایش لینک", f"mr:{pk}:{iid}")])
-    rows += [[B("⬆️", f"mu:{pk}:{iid}"), B("⬇️", f"mdn:{pk}:{iid}"), B("🗑 حذف", f"md:{pk}:{iid}")],
+    rows += [[B("⬆️", f"mu:{pk}:{iid}"), B("⬇️", f"mdn:{pk}:{iid}"), B("🗑 حذف", f"md:{pk}:{iid}", "danger")],
              [B("🔙 بازگشت", f"mb:{pk}:{i['parent_id'] or 0}")]]
     await show(ctx, txt, rows)
 
@@ -2580,30 +2816,41 @@ async def builder_callback(ctx, data):
     if k == "acc":
         u = ctx.user
         n = await DB.fetchval("SELECT count(*) FROM bots WHERE owner_id=$1", uid)
-        plan = f"💎 ویژه تا {fmt_dt(u['plan_until'])}" if ctx.prem else "🆓 رایگان"
-        return await show(ctx, f"👤 {u['first_name']}\n🆔 {uid}\nپلن: {plan}\nسقف ربات: {bot_limit(u)}\n🤖 ربات‌ها: {n}",
+        return await show(ctx, f"👤 {u['first_name']}\n🆔 {uid}\nپلن: {plan_label(u)}\nسقف ربات: {bot_limit(u)}\n🤖 ربات‌ها: {n}",
                           [[B("🏠", "home")]])
     if k == "sub":
         plans = "\n".join(f"• {name}: {price} تومان" for _, name, price in PRICES)
-        return await show(ctx, "💎 پلن ویژه\n\n• تا ۱۰ ربات فعال\n• دکمه، زیرمجموعه و متغیر نامحدود\n• اطلاع‌رسانی گسترده\n"
-                               "• بازی‌های بیشتر، اقتصاد/رفرال/تیکت پیشرفته\n• گزارش‌گیری کامل و تنظیمات پیشرفته\n\n"
-                               f"💰 تعرفه:\n{plans}\n\n"
-                               f"🛒 پس از پرداخت به @{SALES_CONTACT} پیام دهید؛ اشتراک پس از تأیید مدیر فعال می‌شود.",
-                          [[U("💬 ارتباط با فروش", f"https://ble.ir/{SALES_CONTACT}")]] +
-                          [[B(f"✅ درخواست {name} ({price})", f"subreq:{days}")] for days, name, price in PRICES] +
+        pay = PAYMENT_GUIDE.format(contact=SALES_CONTACT)
+        return await show(ctx,
+                          "💎 پلن ویژه\n\n"
+                          "• تا ۱۰ ربات فعال\n• دکمه، زیرمجموعه و متغیر نامحدود\n"
+                          "• اطلاع‌رسانی گسترده\n• بازی‌ها، اقتصاد، رفرال و تیکت پیشرفته\n"
+                          "• گزارش‌گیری کامل و تنظیمات پیشرفته\n\n"
+                          f"💰 تعرفه:\n{plans}\n\n{pay}",
+                          [[U("💬 ارتباط با فروش", f"https://ble.ir/{SALES_CONTACT}", "success")]] +
+                          [[B(f"✅ درخواست {name} ({price})", f"subreq:{days}",
+                              "danger" if days == 0 else "primary")] for days, name, price in PRICES] +
                           [[B("🏠", "home")]])
     if k == "subreq":
-        days = int(p[1]) if len(p) > 1 and p[1].isdigit() and int(p[1]) in (30, 90, 365) else 30
+        allowed = {d for d, _, _ in PRICES}
+        days = int(p[1]) if len(p) > 1 and p[1].isdigit() and int(p[1]) in allowed else 30
         pend = await DB.fetchval("SELECT id FROM purchase_requests WHERE user_id=$1 AND status='pending'", uid)
         if pend:
             return await show(ctx, "درخواست قبلی شما در انتظار تأیید است.", [[B("🏠", "home")]])
         rid = await DB.fetchval("INSERT INTO purchase_requests(user_id,days) VALUES($1,$2) RETURNING id", uid, days)
         plan = next((f"{n} ({pr} تومان)" for d, n, pr in PRICES if d == days), str(days))
-        await API.safe_send(BUILDER_TOKEN, ADMIN_ID, f"🛒 درخواست خرید #{rid}\nپلن: {plan}\n"
-                                                     f"کاربر: {ctx.user['first_name']} ({uid}) @{ctx.user['username']}",
-                            [[B(f"✅ تأیید {days} روز", f"adpa:{rid}:{days}")], [B("❌ رد", f"adpr:{rid}")]])
-        return await show(ctx, f"✅ درخواست #{rid} ({plan}) ثبت شد. پس از پرداخت و تأیید مدیر فعال می‌شود.",
-                          [[B("🏠", "home")]])
+        label = "همیشگی" if days == 0 else f"{days} روز"
+        await API.safe_send(BUILDER_TOKEN, ADMIN_ID,
+                            f"🛒 درخواست خرید #{rid}\nپلن: {plan}\n"
+                            f"کاربر: {ctx.user['first_name']} ({uid}) @{ctx.user['username']}",
+                            [[B(f"✅ تأیید {label}", f"adpa:{rid}:{days}", "success")],
+                             [B("❌ رد", f"adpr:{rid}", "danger")]])
+        return await show(ctx,
+                          f"✅ درخواست #{rid} ({plan}) ثبت شد.\n\n"
+                          + PAYMENT_GUIDE.format(contact=SALES_CONTACT) +
+                          "\n\nپس از پرداخت و تأیید مدیر فعال می‌شود.",
+                          [[U("💬 ارسال رسید", f"https://ble.ir/{SALES_CONTACT}", "success")],
+                           [B("🏠", "home")]])
     if k == "others":
         return await show(ctx, OTHER_BOTS, [[B("🏠", "home")]])
     if k == "rate":
@@ -2843,6 +3090,12 @@ async def builder_callback(ctx, data):
             return await item_editor(ctx, pk, iid)
         if k == "mc":
             await DB.execute("UPDATE menu_items SET color=$2 WHERE id=$1", iid, "" if p[3] == "n" else p[3])
+            cache_invalidate_bot(pk)
+            return await item_editor(ctx, pk, iid)
+        if k == "msm":
+            cur = (item.get("send_mode") or "all").lower()
+            nxt = "random" if cur != "random" else "all"
+            await DB.execute("UPDATE menu_items SET send_mode=$2 WHERE id=$1", iid, nxt)
             cache_invalidate_bot(pk)
             return await item_editor(ctx, pk, iid)
         if k == "mpa":
@@ -3244,10 +3497,20 @@ async def enforce_limits(uid):
 
 async def do_grant(uid, days, limit):
     await DB.execute("INSERT INTO users(user_id) VALUES($1) ON CONFLICT DO NOTHING", uid)
-    await DB.execute("""UPDATE users SET plan_until=GREATEST(COALESCE(plan_until,now()),now())+make_interval(days=>$2),
-                        bot_limit=$3 WHERE user_id=$1""", uid, days, limit)
+    if days <= 0:
+        # همیشگی ≈ ۱۰۰ سال
+        await DB.execute(
+            "UPDATE users SET plan_until=now()+interval '100 years', bot_limit=$2 WHERE user_id=$1", uid, limit)
+        label = "همیشگی ♾️"
+    else:
+        await DB.execute(
+            "UPDATE users SET plan_until=GREATEST(COALESCE(plan_until,now()),now())+make_interval(days=>$2), "
+            "bot_limit=$3 WHERE user_id=$1", uid, days, limit)
+        label = None
     u = await DB.fetchrow("SELECT plan_until FROM users WHERE user_id=$1", uid)
-    await API.safe_send(BUILDER_TOKEN, uid, f"💎 اشتراک ویژه فعال شد!\nتا: {fmt_dt(u['plan_until'])}\nسقف ربات: {limit}")
+    until_txt = label or fmt_dt(u["plan_until"])
+    await API.safe_send(BUILDER_TOKEN, uid, f"💎 اشتراک ویژه فعال شد!\nتا: {until_txt}\nسقف ربات: {limit}")
+    OWNER_CACHE.pop(uid, None)
     return u["plan_until"]
 
 
@@ -3480,14 +3743,22 @@ async def admin_state_input(ctx, st, data, text):
 
 
 # ───────────────────────── پشتیبان‌گیری ─────────────────────────
+# جداول سنگین/غیرضروری برای فایل ارسالی (در DB کامل می‌ماند)
+_BACKUP_SKIP_SEND = {"error_log", "broadcast_log"}
+
+
 async def make_backup():
     tables = {}
     async with DB.acquire() as c:
         for t in BACKUP_TABLES:
-            tables[t] = await c.fetchval(f"SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM {t} x")
+            tables[t] = await c.fetchval(
+                f"SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM {t} x")
     payload = json.dumps({"version": 1, "created": now().isoformat(), "tables": tables}, ensure_ascii=False)
-    bid = await DB.fetchval("INSERT INTO backups(size,data) VALUES($1,$2) RETURNING id", len(payload.encode()), payload)
-    await DB.execute("DELETE FROM backups WHERE id NOT IN (SELECT id FROM backups ORDER BY id DESC LIMIT 10)")
+    raw = payload.encode("utf-8")
+    bid = await DB.fetchval(
+        "INSERT INTO backups(size,data) VALUES($1,$2) RETURNING id", len(raw), payload)
+    await DB.execute(
+        "DELETE FROM backups WHERE id NOT IN (SELECT id FROM backups ORDER BY id DESC LIMIT 10)")
     return bid, payload
 
 
@@ -3498,23 +3769,80 @@ def _gzip_bytes(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+def _zip_bytes(filename: str, data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with __import__("zipfile").ZipFile(buf, "w", compression=__import__("zipfile").ZIP_DEFLATED, compresslevel=9) as zf:
+        zf.writestr(filename, data)
+    return buf.getvalue()
+
+
 async def send_backup(manual=False):
-    """بکاپ کامل → ذخیره در دیتابیس + ارسال فایل .gz فقط به BACKUP_CHAT_ID (نه ادمین)."""
+    """بکاپ → فقط کانال با #باتینو. آپلود با zip (سازگارتر با API بله)."""
     bid, payload = await make_backup()
-    raw = payload.encode("utf-8")
-    gz = _gzip_bytes(raw)
-    name = f"botino-backup-{bid}-{now().strftime('%Y%m%d-%H%M')}.json.gz"
-    caption = (f"💾 پشتیبان #{bid}\n📦 حجم خام: {len(raw) // 1024}KB → فشرده: {len(gz) // 1024}KB\n"
-               f"{'دستی' if manual else 'خودکار'} | توکن‌ها رمزنگاری‌شده‌اند")
+    # فایل ارسالی سبک‌تر: جداول لاگ حذف شوند
     try:
-        await API.call(BUILDER_TOKEN, "sendDocument",
-                       {"chat_id": BACKUP_CHAT_ID, "caption": caption},
-                       files={"document": (name, gz)}, timeout=120)
-    except BaleError as e:
-        await log_error("backup-send", f"{BACKUP_CHAT_ID}: {e}")
-        # فقط خطای ارسال بکاپ به ادمین اطلاع داده شود
-        await API.safe_send(BUILDER_TOKEN, ADMIN_ID,
-                            f"⚠️ ارسال بکاپ #{bid} ناموفق بود: {e.desc or e.code}")
+        obj = json.loads(payload)
+        for t in _BACKUP_SKIP_SEND:
+            obj.get("tables", {}).pop(t, None)
+        send_payload = json.dumps(obj, ensure_ascii=False)
+    except Exception:
+        send_payload = payload
+    raw = send_payload.encode("utf-8")
+    inner = f"botino-backup-{bid}.json"
+    # اول zip (معمولاً API بله با zip بهتر کار می‌کند)
+    zdata = _zip_bytes(inner, raw)
+    name = f"botino-backup-{bid}-{now().strftime('%Y%m%d-%H%M')}.zip"
+    caption = (
+        f"#باتینو 💾 پشتیبان #{bid}\n"
+        f"📦 خام: {len(raw) // 1024}KB → فشرده: {len(zdata) // 1024}KB\n"
+        f"{'دستی' if manual else 'خودکار'} | توکن‌ها رمزنگاری‌شده\n"
+        f"#باتینو"
+    )
+    chat = BACKUP_CHAT_ID
+    try:
+        await API.call(
+            BUILDER_TOKEN, "sendDocument",
+            {"chat_id": str(chat), "caption": caption},
+            files={"document": (name, zdata, "application/zip")},
+            timeout=180, retries=4,
+        )
+        return
+    except BaleError as e1:
+        await log_error("backup-send-zip", f"{chat}: {e1}")
+    # fallback: gzip
+    try:
+        gz = _gzip_bytes(raw)
+        gname = f"botino-backup-{bid}.json.gz"
+        await API.call(
+            BUILDER_TOKEN, "sendDocument",
+            {"chat_id": str(chat), "caption": caption},
+            files={"document": (gname, gz, "application/gzip")},
+            timeout=180, retries=3,
+        )
+        return
+    except BaleError as e2:
+        await log_error("backup-send-gz", f"{chat}: {e2}")
+    # fallback: json خام اگر کوچک باشد (< 4MB)
+    try:
+        if len(raw) < 4_000_000:
+            jname = f"botino-backup-{bid}.json"
+            await API.call(
+                BUILDER_TOKEN, "sendDocument",
+                {"chat_id": str(chat), "caption": caption},
+                files={"document": (jname, raw, "application/json")},
+                timeout=180, retries=2,
+            )
+            return
+    except BaleError as e3:
+        await log_error("backup-send-json", f"{chat}: {e3}")
+        await API.safe_send(
+            BUILDER_TOKEN, ADMIN_ID,
+            f"⚠️ ارسال بکاپ #{bid} ناموفق بود (zip/gz/json).\nآخرین خطا: {e3.desc or e3.code}\n"
+            f"حجم خام: {len(raw) // 1024}KB — بکاپ در دیتابیس ذخیره شد.")
+        return
+    await API.safe_send(
+        BUILDER_TOKEN, ADMIN_ID,
+        f"⚠️ ارسال بکاپ #{bid} ناموفق بود. حجم {len(raw) // 1024}KB — در دیتابیس ذخیره شد.")
 
 
 async def do_restore(payload):
