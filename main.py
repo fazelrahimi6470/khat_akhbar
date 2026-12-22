@@ -393,70 +393,28 @@ class _Pool(_Conn):
     async def close(self):
         await self.pool.close()
 
+# اسکیما فشرده + مهاجرت ستون‌ها + ایندکس‌های مسیر داغ
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(
- user_id BIGINT PRIMARY KEY, first_name TEXT DEFAULT '', username TEXT DEFAULT '',
- banned BOOLEAN DEFAULT FALSE, coins BIGINT DEFAULT 0,
- plan_until TIMESTAMPTZ, bot_limit INT DEFAULT 1, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS purchase_requests(
- id SERIAL PRIMARY KEY, user_id BIGINT, status TEXT DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS bots(
- id SERIAL PRIMARY KEY, owner_id BIGINT NOT NULL, token_enc TEXT NOT NULL,
- bot_id BIGINT UNIQUE NOT NULL, name TEXT, username TEXT,
- active BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'stopped', last_ok TIMESTAMPTZ, last_error TEXT,
- start_text TEXT DEFAULT 'سلام {first_name}! به ربات من خوش آمدید.',
- daily_reward INT DEFAULT 10, referral_reward INT DEFAULT 20,
- template TEXT, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS menu_items(
- id SERIAL PRIMARY KEY, bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,
- parent_id INT REFERENCES menu_items(id) ON DELETE CASCADE,
- label TEXT, kind TEXT DEFAULT 'text', response TEXT DEFAULT '', pos INT DEFAULT 0);
-CREATE TABLE IF NOT EXISTS bot_commands(
- bot_pk INT REFERENCES bots(id) ON DELETE CASCADE, command TEXT, response TEXT,
- PRIMARY KEY(bot_pk, command));
-CREATE TABLE IF NOT EXISTS bot_variables(
- bot_pk INT REFERENCES bots(id) ON DELETE CASCADE, name TEXT, value TEXT,
- PRIMARY KEY(bot_pk, name));
-CREATE TABLE IF NOT EXISTS child_users(
- bot_pk INT REFERENCES bots(id) ON DELETE CASCADE, user_id BIGINT,
- first_name TEXT DEFAULT '', username TEXT DEFAULT '', banned BOOLEAN DEFAULT FALSE,
- coins BIGINT DEFAULT 0, score INT DEFAULT 0, referral_count INT DEFAULT 0, referred_by BIGINT,
- welcomed BOOLEAN DEFAULT FALSE, unreachable BOOLEAN DEFAULT FALSE, streak INT DEFAULT 0,
- last_daily DATE, joined_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now(),
- PRIMARY KEY(bot_pk, user_id));
-CREATE TABLE IF NOT EXISTS transactions(
- id BIGSERIAL PRIMARY KEY, bot_pk INT, from_id BIGINT, to_id BIGINT, amount BIGINT, kind TEXT,
- created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS tickets(
- id SERIAL PRIMARY KEY, bot_pk INT NOT NULL DEFAULT 0, user_id BIGINT, subject TEXT,
- status TEXT DEFAULT 'open', priority TEXT DEFAULT 'normal',
- created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS ticket_messages(
- id BIGSERIAL PRIMARY KEY, ticket_id INT REFERENCES tickets(id) ON DELETE CASCADE,
- sender TEXT, text TEXT, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS notes(
- id SERIAL PRIMARY KEY, bot_pk INT, user_id BIGINT, text TEXT, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS user_state(
- scope INT, user_id BIGINT, state TEXT, data JSONB DEFAULT '{}'::jsonb, PRIMARY KEY(scope, user_id));
-CREATE TABLE IF NOT EXISTS broadcasts(
- id SERIAL PRIMARY KEY, scope INT, owner_id BIGINT, text TEXT, text_hash TEXT,
- status TEXT DEFAULT 'running', total INT DEFAULT 0, sent INT DEFAULT 0, failed INT DEFAULT 0,
- skipped INT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS broadcast_log(
- bc_id INT, bot_pk INT, user_id BIGINT, ok BOOLEAN, text_hash TEXT, created_at TIMESTAMPTZ DEFAULT now(),
- PRIMARY KEY(bc_id, bot_pk, user_id));
-CREATE TABLE IF NOT EXISTS daily_stats(
- bot_pk INT, day DATE, messages INT DEFAULT 0, new_users INT DEFAULT 0, PRIMARY KEY(bot_pk, day));
-CREATE TABLE IF NOT EXISTS error_log(
- id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT now(), source TEXT, message TEXT);
-CREATE TABLE IF NOT EXISTS backups(
- id SERIAL PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now(), size INT, data TEXT);
-CREATE TABLE IF NOT EXISTS user_quizzes(
- id SERIAL PRIMARY KEY, bot_pk INT, creator_id BIGINT, title TEXT,
- questions JSONB DEFAULT '[]'::jsonb, status TEXT DEFAULT 'draft', created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS quiz_answers(
- id SERIAL PRIMARY KEY, quiz_id INT, user_id BIGINT, name TEXT, answers JSONB DEFAULT '[]'::jsonb,
- score INT DEFAULT 0, total INT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT now(), UNIQUE(quiz_id, user_id));
+CREATE TABLE IF NOT EXISTS users(user_id BIGINT PRIMARY KEY,first_name TEXT DEFAULT '',username TEXT DEFAULT '',banned BOOLEAN DEFAULT FALSE,coins BIGINT DEFAULT 0,plan_until TIMESTAMPTZ,bot_limit INT DEFAULT 1,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS purchase_requests(id SERIAL PRIMARY KEY,user_id BIGINT,status TEXT DEFAULT 'pending',created_at TIMESTAMPTZ DEFAULT now(),days INT DEFAULT 30);
+CREATE TABLE IF NOT EXISTS bots(id SERIAL PRIMARY KEY,owner_id BIGINT NOT NULL,token_enc TEXT NOT NULL,bot_id BIGINT UNIQUE NOT NULL,name TEXT,username TEXT,active BOOLEAN DEFAULT FALSE,status TEXT DEFAULT 'stopped',last_ok TIMESTAMPTZ,last_error TEXT,start_text TEXT DEFAULT 'سلام {first_name}! به ربات من خوش آمدید.',daily_reward INT DEFAULT 10,referral_reward INT DEFAULT 20,template TEXT,created_at TIMESTAMPTZ DEFAULT now(),force_join BOOLEAN DEFAULT FALSE,force_channel TEXT DEFAULT '',force_text TEXT DEFAULT '',antispam BOOLEAN DEFAULT TRUE,ticket_subjects TEXT DEFAULT E'عمومی\nفنی\nمالی\nسایر',min_withdraw INT DEFAULT 10000);
+CREATE TABLE IF NOT EXISTS menu_items(id SERIAL PRIMARY KEY,bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,parent_id INT REFERENCES menu_items(id) ON DELETE CASCADE,label TEXT,kind TEXT DEFAULT 'text',response TEXT DEFAULT '',pos INT DEFAULT 0,glass BOOLEAN DEFAULT FALSE,color TEXT DEFAULT '',send_mode TEXT DEFAULT 'all');
+CREATE TABLE IF NOT EXISTS bot_commands(bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,command TEXT,response TEXT,PRIMARY KEY(bot_pk,command));
+CREATE TABLE IF NOT EXISTS bot_variables(bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,name TEXT,value TEXT,PRIMARY KEY(bot_pk,name));
+CREATE TABLE IF NOT EXISTS child_users(bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,user_id BIGINT,first_name TEXT DEFAULT '',username TEXT DEFAULT '',banned BOOLEAN DEFAULT FALSE,coins BIGINT DEFAULT 0,score INT DEFAULT 0,referral_count INT DEFAULT 0,referred_by BIGINT,welcomed BOOLEAN DEFAULT FALSE,unreachable BOOLEAN DEFAULT FALSE,streak INT DEFAULT 0,last_daily DATE,joined_at TIMESTAMPTZ DEFAULT now(),last_seen TIMESTAMPTZ DEFAULT now(),cur_menu INT DEFAULT 0,PRIMARY KEY(bot_pk,user_id));
+CREATE TABLE IF NOT EXISTS transactions(id BIGSERIAL PRIMARY KEY,bot_pk INT,from_id BIGINT,to_id BIGINT,amount BIGINT,kind TEXT,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS tickets(id SERIAL PRIMARY KEY,bot_pk INT NOT NULL DEFAULT 0,user_id BIGINT,subject TEXT,status TEXT DEFAULT 'open',priority TEXT DEFAULT 'normal',created_at TIMESTAMPTZ DEFAULT now(),updated_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS ticket_messages(id BIGSERIAL PRIMARY KEY,ticket_id INT REFERENCES tickets(id) ON DELETE CASCADE,sender TEXT,text TEXT,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS notes(id SERIAL PRIMARY KEY,bot_pk INT,user_id BIGINT,text TEXT,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS user_state(scope INT,user_id BIGINT,state TEXT,data JSONB DEFAULT '{}'::jsonb,PRIMARY KEY(scope,user_id));
+CREATE TABLE IF NOT EXISTS broadcasts(id SERIAL PRIMARY KEY,scope INT,owner_id BIGINT,text TEXT,text_hash TEXT,status TEXT DEFAULT 'running',total INT DEFAULT 0,sent INT DEFAULT 0,failed INT DEFAULT 0,skipped INT DEFAULT 0,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS broadcast_log(bc_id INT,bot_pk INT,user_id BIGINT,ok BOOLEAN,text_hash TEXT,created_at TIMESTAMPTZ DEFAULT now(),PRIMARY KEY(bc_id,bot_pk,user_id));
+CREATE TABLE IF NOT EXISTS daily_stats(bot_pk INT,day DATE,messages INT DEFAULT 0,new_users INT DEFAULT 0,PRIMARY KEY(bot_pk,day));
+CREATE TABLE IF NOT EXISTS error_log(id BIGSERIAL PRIMARY KEY,ts TIMESTAMPTZ DEFAULT now(),source TEXT,message TEXT);
+CREATE TABLE IF NOT EXISTS backups(id SERIAL PRIMARY KEY,created_at TIMESTAMPTZ DEFAULT now(),size INT,data TEXT);
+CREATE TABLE IF NOT EXISTS user_quizzes(id SERIAL PRIMARY KEY,bot_pk INT,creator_id BIGINT,title TEXT,questions JSONB DEFAULT '[]'::jsonb,status TEXT DEFAULT 'draft',created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS quiz_answers(id SERIAL PRIMARY KEY,quiz_id INT,user_id BIGINT,name TEXT,answers JSONB DEFAULT '[]'::jsonb,score INT DEFAULT 0,total INT DEFAULT 0,created_at TIMESTAMPTZ DEFAULT now(),UNIQUE(quiz_id,user_id));
+CREATE TABLE IF NOT EXISTS withdrawals(id SERIAL PRIMARY KEY,bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,user_id BIGINT,amount BIGINT,method TEXT,details TEXT,status TEXT DEFAULT 'pending',created_at TIMESTAMPTZ DEFAULT now());
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_join BOOLEAN DEFAULT FALSE;
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_channel TEXT DEFAULT '';
 ALTER TABLE bots ADD COLUMN IF NOT EXISTS force_text TEXT DEFAULT '';
@@ -468,21 +426,17 @@ ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS color TEXT DEFAULT '';
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS send_mode TEXT DEFAULT 'all';
 ALTER TABLE child_users ADD COLUMN IF NOT EXISTS cur_menu INT DEFAULT 0;
 ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS days INT DEFAULT 30;
-CREATE TABLE IF NOT EXISTS withdrawals(
- id SERIAL PRIMARY KEY, bot_pk INT REFERENCES bots(id) ON DELETE CASCADE,
- user_id BIGINT, amount BIGINT, method TEXT, details TEXT,
- status TEXT DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now());
-CREATE INDEX IF NOT EXISTS idx_menu_bot_parent ON menu_items(bot_pk, parent_id);
-CREATE INDEX IF NOT EXISTS idx_child_bot_user ON child_users(bot_pk, user_id);
-CREATE INDEX IF NOT EXISTS idx_child_bot_coins ON child_users(bot_pk, coins DESC) WHERE NOT banned;
-CREATE INDEX IF NOT EXISTS idx_state_scope_user ON user_state(scope, user_id);
-CREATE INDEX IF NOT EXISTS idx_tickets_bot_user ON tickets(bot_pk, user_id);
-CREATE INDEX IF NOT EXISTS idx_tickets_bot_status ON tickets(bot_pk, status);
-CREATE INDEX IF NOT EXISTS idx_tx_bot ON transactions(bot_pk, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_notes_bot_user ON notes(bot_pk, user_id);
+CREATE INDEX IF NOT EXISTS idx_menu_bot_parent ON menu_items(bot_pk,parent_id);
+CREATE INDEX IF NOT EXISTS idx_child_bot_user ON child_users(bot_pk,user_id);
+CREATE INDEX IF NOT EXISTS idx_child_bot_coins ON child_users(bot_pk,coins DESC) WHERE NOT banned;
+CREATE INDEX IF NOT EXISTS idx_state_scope_user ON user_state(scope,user_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_bot_user ON tickets(bot_pk,user_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_bot_status ON tickets(bot_pk,status);
+CREATE INDEX IF NOT EXISTS idx_tx_bot ON transactions(bot_pk,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_bot_user ON notes(bot_pk,user_id);
 CREATE INDEX IF NOT EXISTS idx_bots_owner_active ON bots(owner_id) WHERE active;
-CREATE INDEX IF NOT EXISTS idx_wd_bot_status ON withdrawals(bot_pk, status);
-CREATE INDEX IF NOT EXISTS idx_daily_bot_day ON daily_stats(bot_pk, day);
+CREATE INDEX IF NOT EXISTS idx_wd_bot_status ON withdrawals(bot_pk,status);
+CREATE INDEX IF NOT EXISTS idx_daily_bot_day ON daily_stats(bot_pk,day);
 """
 
 BACKUP_TABLES = ["users", "purchase_requests", "bots", "menu_items", "bot_commands", "bot_variables",
