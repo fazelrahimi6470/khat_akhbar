@@ -1869,6 +1869,11 @@ async def child_text(ctx, text, cu):
 
 async def child_handler(bot_pk, token, upd):
     bot = await get_bot_cached(bot_pk)
+    # اگر کش قدیمی active=False بود، یک‌بار از DB تازه بخوان
+    if bot and not bot["active"]:
+        bot = await DB.fetchrow("SELECT * FROM bots WHERE id=$1", bot_pk)
+        if bot:
+            BOT_CACHE[bot_pk] = (time.monotonic(), bot)
     if not bot or not bot["active"]:
         return
     owner = await get_owner_cached(bot["owner_id"])
@@ -2170,13 +2175,20 @@ async def _runner(key, token, handler, lock_id):
 
 
 async def start_poller(key):
+    """پولر را روشن می‌کند. True=موفق/درحال‌اجرا، False=شکست."""
     async with START_LOCK:
         t = POLLERS.get(key)
         if t and not t.done():
             return True
+        # تسک مرده را پاک کن
+        if t and t.done():
+            POLLERS.pop(key, None)
         lock_id = LOCK_BASE + (0 if key == "builder" else int(key))
-        if not await LOCKCONN.fetchval("SELECT pg_try_advisory_lock($1)", lock_id):
-            return False
+        got = await LOCKCONN.fetchval("SELECT pg_try_advisory_lock($1)", lock_id)
+        if not got:
+            # قفل دست نمونهٔ دیگر است — در استقرار چندنسخه‌ای طبیعی است
+            log.info("poller lock busy for %s (peer may be running)", key)
+            return True
         if key == "builder":
             token, handler = BUILDER_TOKEN, builder_handler
         else:
@@ -2184,7 +2196,12 @@ async def start_poller(key):
             if not row:
                 await LOCKCONN.execute("SELECT pg_advisory_unlock($1)", lock_id)
                 return False
-            token = dec(row["token_enc"])
+            try:
+                token = dec(row["token_enc"])
+            except Exception as e:
+                await LOCKCONN.execute("SELECT pg_advisory_unlock($1)", lock_id)
+                log.error("decrypt token %s: %s", key, e)
+                return False
 
             async def handler(k, tk, u, _pk=key):
                 await child_handler(_pk, tk, u)
@@ -2203,6 +2220,7 @@ async def stop_poller(key):
     POLLERS.pop(key, None)
     if isinstance(key, int):
         await DB.execute("UPDATE bots SET status='stopped' WHERE id=$1 AND NOT active", key)
+        cache_invalidate_bot(key)
 
 
 async def ensure_pollers():
@@ -2512,7 +2530,9 @@ async def toggle_bot(ctx, pk):
     owner = await owner_row(b)
     if b["active"]:
         await DB.execute("UPDATE bots SET active=FALSE,status='stopped' WHERE id=$1", pk)
+        cache_invalidate_bot(pk)
         await stop_poller(pk)
+        await show(ctx, f"🔴 ربات @{b['username']} خاموش شد.", [[B("🔙 پنل ربات", f"b:{pk}")]])
         return await bot_panel(ctx, pk)
     n = await DB.fetchval("SELECT count(*) FROM bots WHERE owner_id=$1 AND active", b["owner_id"])
     if n >= bot_limit(owner):
@@ -2520,13 +2540,35 @@ async def toggle_bot(ctx, pk):
                           [[B("💎 اشتراک", "sub")], [B("🔙", f"b:{pk}")]])
     if owner["banned"]:
         return await show(ctx, "⛔ صاحب این ربات مسدود است.", [[B("🔙", f"b:{pk}")]])
-    errs, _ = await validate_bot(b)
+    errs, warns = await validate_bot(b)
     if errs:
         return await show(ctx, "❌ ربات را نمی‌توان روشن کرد:\n" + "\n".join("• " + e for e in errs),
                           [[B("🔙", f"b:{pk}")]])
-    await DB.execute("UPDATE bots SET active=TRUE,status='starting' WHERE id=$1", pk)
-    await start_poller(pk)
-    await bot_panel(ctx, pk)
+    # توکن را همین‌جا یک‌بار تست کن
+    try:
+        me = await API.call(dec(b["token_enc"]), "getMe", timeout=15, retries=2)
+    except BaleError as e:
+        await DB.execute("UPDATE bots SET last_error=$2,status='invalid_token' WHERE id=$1", pk, str(e)[:200])
+        cache_invalidate_bot(pk)
+        return await show(ctx, f"❌ توکن ربات معتبر نیست یا به API وصل نشد:\n{e.desc or e.code}",
+                          [[B("🔑 تغییر توکن", f"bet:{pk}")], [B("🔙", f"b:{pk}")]])
+    await DB.execute(
+        "UPDATE bots SET active=TRUE,status='starting',name=COALESCE($2,name),username=COALESCE($3,username),last_error=NULL WHERE id=$1",
+        pk, me.get("first_name"), me.get("username"))
+    cache_invalidate_bot(pk)
+    ok = await start_poller(pk)
+    if not ok:
+        await DB.execute("UPDATE bots SET active=FALSE,status='start_failed' WHERE id=$1", pk)
+        cache_invalidate_bot(pk)
+        return await show(ctx, "❌ روشن‌کردن ربات ناموفق بود. چند ثانیه بعد دوباره تلاش کنید.",
+                          [[B("🔄 تلاش مجدد", f"bt:{pk}")], [B("🔙", f"b:{pk}")]])
+    await DB.execute("UPDATE bots SET status='running',last_ok=now() WHERE id=$1", pk)
+    cache_invalidate_bot(pk)
+    note = "✅ ربات روشن شد. الان در خود ربات /start بزنید."
+    if warns:
+        note += "\n\n⚠️ هشدارها:\n" + "\n".join("• " + w for w in warns[:5])
+    await show(ctx, note, [[B("🔙 پنل ربات", f"b:{pk}")]])
+    return await bot_panel(ctx, pk)
 
 
 async def delete_bot_data(pk):
